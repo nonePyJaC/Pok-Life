@@ -1,3 +1,11 @@
+mod status;
+
+pub(crate) unsafe fn status_tab(msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN || msg.wParam != 9 { return false; }
+    let root = GetAncestor(msg.hwnd, GA_ROOT);
+    !GetDlgItem(root, status::CARD).is_null() && IsDialogMessageW(root, msg) != 0
+}
+
 use crate::{
     desktop::{checked, pump, Layer, TestDesktop},
     game::{Activity, Care, World},
@@ -56,6 +64,11 @@ pub(crate) fn post_input(window: HWND, message: u32, detail: LPARAM) {
 
 unsafe extern "system" fn control(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
+        WM_DRAWITEM if l != 0 && status::draw(&*(l as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT)) => 1,
+        WM_ERASEBKGND if !GetDlgItem(window, status::CARD).is_null() => {
+            status::background(window, w as HDC);
+            1
+        }
         WM_QUERYENDSESSION => 1,
         WM_ENDSESSION => {
             if w != 0 {
@@ -75,6 +88,9 @@ unsafe extern "system" fn control(window: HWND, message: u32, w: WPARAM, l: LPAR
                     r.bottom - r.top,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
+                if !GetDlgItem(window, status::CARD).is_null() {
+                    status::layout(window, (w & 0xffff) as u32);
+                }
             }
             0
         }
@@ -251,6 +267,8 @@ struct Panel {
     window: Window,
     page: Page,
     body: HWND,
+    // The header reads the boxed snapshot while Windows paints. Drop the window first.
+    card: Option<Box<status::Card>>,
     name: HWND,
     dropdown: HWND,
     species: Vec<String>,
@@ -269,22 +287,24 @@ impl Panel {
         };
         let window = control_window(
             &format!("{TITLE} · {title}"),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
             522,
             475,
         )?;
-        let body = child(
-            window.0,
-            "EDIT",
-            "",
-            0,
-            WS_VISIBLE
-                | WS_VSCROLL
-                | ES_MULTILINE as u32
-                | ES_READONLY as u32
-                | ES_AUTOVSCROLL as u32,
-            [16, 14, 473, 230],
-        )?;
+        let mut card = (page == Page::Status).then(Box::<status::Card>::default);
+        let body = if card.is_some() {
+            child(
+                window.0, "STATIC", "", status::CARD as usize,
+                WS_VISIBLE | windows_sys::Win32::System::SystemServices::SS_OWNERDRAW,
+                [0, 0, 1, 1],
+            )?
+        } else {
+            child(
+                window.0, "EDIT", "", 0,
+                WS_VISIBLE | WS_VSCROLL | ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32,
+                [16, 14, 473, 230],
+            )?
+        };
         let mut name = null_mut();
         let mut dropdown = null_mut();
         let mut species = Vec::new();
@@ -337,20 +357,7 @@ impl Panel {
         }
         let actions: &[(usize, &str)] = match page {
             Page::Adopt => &[(CONFIRM, "确认领养")],
-            Page::Status => &[
-                (FEED, "喂树果"),
-                (KIBBLE, "喂口粮"),
-                (BATH, "洗澡"),
-                (CLEAN, "打扫"),
-                (NEXT, "下一只宠物"),
-                (CANCEL, "取消当前照顾"),
-                (PACK, "准备 / 撤回行囊"),
-                (HOUSE, "小屋"),
-                (JOURNAL, "日记"),
-                (DEX, "图鉴"),
-                (SETTINGS, "设置"),
-                (ADOPT, "领养"),
-            ],
+            Page::Status => status::ACTIONS,
             Page::Settings => &[
                 (SCALE, "切换尺寸"),
                 (RANGE, "活动范围"),
@@ -390,9 +397,14 @@ impl Panel {
                     31,
                 ]
             };
-            child(window.0, "BUTTON", label, *id, WS_VISIBLE | WS_TABSTOP, pos)?;
+            let style = if page == Page::Status { BS_OWNERDRAW as u32 } else { 0 };
+            child(window.0, "BUTTON", label, *id, WS_VISIBLE | WS_TABSTOP | style, pos)?;
         }
         unsafe {
+            if let Some(model) = card.as_deref_mut() {
+                SetWindowLongPtrW(body, GWLP_USERDATA, model as *mut status::Card as isize);
+                status::layout(window.0, GetDpiForWindow(window.0));
+            }
             ShowWindow(window.0, SW_SHOWNORMAL);
             SetForegroundWindow(window.0);
             if !name.is_null() {
@@ -403,11 +415,21 @@ impl Panel {
             window,
             page,
             body,
+            card,
             name,
             dropdown,
             species,
             text: String::new(),
         })
+    }
+
+    fn show_card(&mut self, next: status::Card) {
+        if let Some(previous) = self.card.as_deref_mut() {
+            if *previous != next {
+                *previous = next;
+                unsafe { InvalidateRect(self.body, null(), 0); }
+            }
+        }
     }
 
     fn put(&mut self, text: String) {
@@ -685,6 +707,28 @@ impl Effect {
             Self::Feeding { id, .. } | Self::Bath { id, .. } => *id,
         }
     }
+}
+
+fn species_art<'a>(
+    cache: &'a mut BTreeMap<String, AnimationSet>,
+    id: &str,
+    content: &crate::content::Content,
+    root: &Path,
+    notices: &mut Vec<String>,
+) -> &'a AnimationSet {
+    if !cache.contains_key(id) {
+        let art = match (id, content.species.get(id)) {
+            ("bloom", _) => AnimationSet::original(true),
+            ("sprout" | EEVEE, _) | (_, None) => AnimationSet::original(false),
+            (_, Some(species)) => AnimationSet::load(&root.join("packs").join(&species.sprite))
+                .unwrap_or_else(|error| {
+                    notices.push(format!("角色素材不可用，暂用露芽外观。{error}"));
+                    AnimationSet::original(false)
+                }),
+        };
+        cache.insert(id.to_owned(), art);
+    }
+    &cache[id]
 }
 
 struct App {
@@ -1355,24 +1399,48 @@ impl App {
         let page = match panel.page {
             Page::Adopt => "给新朋友起个名字。确认后，它会在桌面出现。".to_owned(),
             Page::Status => match pet {
-                Some(pet) => format!("{} · {}{}\r\n\r\n{}\r\n健康 {:.0}    亲密 {}    成长 {}\r\n\r\n{}\r\n树果 {}    待清扫 {}    行囊 {}",
-                    pet.name, if world.away(pet.id) { "草地旅行中" } else {
+                Some(pet) => {
+                    let action = if world.away(pet.id) { "草地旅行中" } else {
                         match self.effect.as_ref().filter(|effect| effect.id() == pet.id) {
                             Some(Effect::Feeding { arrived: Some(_), .. }) => "进食",
                             Some(Effect::Feeding { .. }) => "走向食物",
                             Some(Effect::Bath { .. }) => "洗澡",
                             None => pet.activity.label(),
                         }
-                    }, if self.session.is_imitating(pet.id, now) {
-                        " · 正在模仿伊布"
-                    } else if !self.session.content.species.contains_key(&pet.species)
-                        || pet.species == EEVEE && self.eevee.is_none() {
-                        " · 暂用露芽外观"
-                    } else {
-                        ""
-                    }, pet.stats.status_lines(), pet.stats.health, pet.bond, pet.experience,
-                    pet.response, world.quantity("berry"), world.mess.len(), if world.packed.is_some() { "已准备" } else { "空" }),
-                None => "还没有宠物。从「领养」开始。".into(),
+                    };
+                    let imitating = self.session.is_imitating(pet.id, now);
+                    let species = self.session.content.species.get(&pet.species);
+                    let appearance = if imitating { " · 正在模仿伊布" }
+                        else if species.is_none() || pet.species == EEVEE && self.eevee.is_none() { " · 暂用露芽外观" }
+                        else { "" };
+                    let key = if imitating { EEVEE } else { &pet.species };
+                    let assets = self.eevee.as_ref().filter(|_| key == EEVEE).unwrap_or_else(||
+                        species_art(&mut self.images, key, &self.session.content,
+                            &self.session.store.root, &mut self.session.asset_notices));
+                    let stats = &pet.stats;
+                    let card = status::Card {
+                        name: pet.name.clone(),
+                        species: species.map_or("宠物", |s| &s.name).to_string(),
+                        action: format!("{action}{appearance}"),
+                        history: format!("健康 {:.0}     亲密 {}     成长 {}", stats.health, pet.bond, pet.experience),
+                        vitals: [stats.satiety, stats.energy, stats.cleanliness, stats.mood].map(|v| v.round() as i32),
+                        response: if self.session.notice.is_empty() { &pet.response } else { &self.session.notice }.clone(),
+                        supplies: format!("树果 {}    ·    待清扫 {}    ·    行囊 {}", world.quantity("berry"), world.mess.len(),
+                            if world.packed.is_some() { "已准备" } else { "空" }),
+                        portrait: Some(assets.frame(Pose::Idle, 0, 0).into()),
+                    };
+                    let summary = format!("{} · {}\r\n{}\r\n{}\r\n{}\r\n{}",card.name,card.action,
+                        stats.status_lines(),card.history,pet.response,card.supplies);
+                    status::actions(panel.window.0, world.packed.is_some(), self.effect.is_some(), world.pets.len());
+                    panel.show_card(card);
+                    summary
+                }
+                None => {
+                    status::actions(panel.window.0, false, false, 0);
+                    let message = "从「领养」开始，给第一只宠物起个名字。";
+                    panel.show_card(status::Card { name: "等待领养".into(), response: message.into(), ..Default::default() });
+                    message.into()
+                }
             },
             Page::Settings => {
                 let on = |b| if b { "开" } else { "关" };
@@ -1477,33 +1545,9 @@ impl App {
             } else {
                 &pet.species
             };
-            let eevee = self.eevee.as_ref().filter(|_| appearance == EEVEE);
-            if eevee.is_none() && !self.images.contains_key(appearance) {
-                let base = self
-                    .session
-                    .content
-                    .species
-                    .get(appearance)
-                    .map(|s| s.sprite.as_str());
-                let assets = match (appearance, base) {
-                    ("bloom", _) => AnimationSet::original(true),
-                    ("sprout" | EEVEE, _) | (_, None) => AnimationSet::original(false),
-                    (_, Some(key)) => {
-                        let dir = self.session.store.root.join("packs").join(key);
-                        match AnimationSet::load(&dir) {
-                            Ok(assets) => assets,
-                            Err(e) => {
-                                self.session
-                                    .asset_notices
-                                    .push(format!("角色素材不可用，暂用露芽外观。{e}"));
-                                AnimationSet::original(false)
-                            }
-                        }
-                    }
-                };
-                self.images.insert(appearance.to_owned(), assets);
-            }
-            let assets = eevee.unwrap_or_else(|| &self.images[appearance]);
+            let assets = self.eevee.as_ref().filter(|_| appearance == EEVEE).unwrap_or_else(||
+                species_art(&mut self.images, appearance, &self.session.content,
+                    &self.session.store.root, &mut self.session.asset_notices));
             let effect = self.effect.as_ref().filter(|e| e.id() == pet.id);
             let mut pose = match (self.smoke, effect) {
                 (Some(Smoke::Walk), _) => Pose::Walk,
@@ -1752,7 +1796,16 @@ mod tests {
         }
         app.inputs()?;
         assert!(app.animals[&id].feedback > Instant::now());
+        // Opening the profile must also load the portrait of an off-screen pet.
+        app.images.clear();
         app.command(STATUS)?;
+        let panel = app.panel.as_ref().unwrap();
+        let card = panel.card.as_deref().unwrap();
+        assert_eq!(card.name, app.session.world.pet(id).unwrap().name);
+        assert!(card.portrait.is_some());
+        for &(command, _) in status::ACTIONS {
+            assert!(!unsafe { GetDlgItem(panel.window.0, command as i32) }.is_null());
+        }
         app.command(FEED)?;
         assert_eq!(app.session.world.quantity("berry"), 3);
         app.command(CANCEL)?;

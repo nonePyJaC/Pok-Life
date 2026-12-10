@@ -412,6 +412,9 @@ pub(crate) fn pump(millis: u32) -> io::Result<bool> {
             if msg.message == WM_QUIT {
                 return Ok(false);
             }
+            if crate::native::status_tab(&msg) {
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
