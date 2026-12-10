@@ -51,6 +51,17 @@ pub(crate) struct Stats {
     pub social: f64,
 }
 
+pub(crate) fn clamp_stat(value: i32) -> u8 {
+    value.clamp(0, 100) as u8
+}
+
+impl Stats {
+    pub fn status_lines(&self) -> String {
+        format!("饱腹 {:.0}    体力 {:.0}\r\n清洁 {:.0}    心情 {:.0}",
+                self.satiety, self.energy, self.cleanliness, self.mood)
+    }
+}
+
 impl Default for Stats {
     fn default() -> Self {
         Self {
@@ -198,7 +209,7 @@ impl World {
         let id = self.id();
         let seed = mix(id ^ self.cursor as u64);
         let trait_at = |base, offset| {
-            (i16::from(base) + ((seed >> offset) % 31u64) as i16 - 15).clamp(0, 100) as u8
+            clamp_stat(i32::from(base) + ((seed >> offset) % 31u64) as i32 - 15)
         };
         let pet = Pet {
             id,
@@ -214,7 +225,11 @@ impl World {
             activity: Activity::Idle,
             until: self.cursor + 2,
             last_pet: 0,
-            response: "第一次见面。".into(),
+            response: if species == "ditto" {
+                format!("{name} 已加入你的桌面。")
+            } else {
+                "第一次见面。".into()
+            },
         };
         self.pets.push(pet);
         self.dex
@@ -570,7 +585,7 @@ impl World {
             } else {
                 "postcard_sunny"
             };
-            let mut text = content.entry(key, &pet.name, MEADOW);
+            let mut text = content.entry(key, &pet.name, MEADOW, trip.returns);
             if trip.party.len() > 1 {
                 text.push_str(" 今天有朋友同行。");
             }
@@ -619,7 +634,7 @@ impl World {
             at,
             kind: kind.into(),
             place: place.into(),
-            text: content.entry(kind, name, place),
+            text: content.entry(kind, name, place, at),
             count: 1,
             important,
             postcard,

@@ -45,3 +45,16 @@ cargo build --release --locked
 原有两帧预研入口仍然可用。运行 `Preview-Eevee.cmd --interact` 可按 90 秒交互模式复核身体点击。直接运行 `pokelife.exe --actions 3` 可以依次查看待机、行走、睡眠、进食和醒来，缩放参数也可用 2 和 4。性能脚本可记录静止、走动、睡眠和隐藏四种场景。[A 线验收记录](research/A线交付与验收.md)
 
 任务边界与 B 线资料见 [AB 双线任务单](AB双线开发任务.md) 和 [A 线交接样例](docs/examples/A线交接.md)。
+
+## B 线联调试玩
+
+在项目根目录打开 PowerShell。安装 Pillow 后，下面的命令准备当前锁定版本的两套素材并创建独立试玩档。已有试玩档可直接设置同一个数据目录并启动。先领养伊布，再从状态页领养百变怪。用真实鼠标右键百变怪即可开始验收。
+
+```powershell
+$env:POKELIFE_DATA_DIR = Join-Path $env:LOCALAPPDATA ("Pokelife-review-" + [guid]::NewGuid())
+python tools/prepare_eevee.py
+python tools/prepare_ditto.py $env:POKELIFE_DATA_DIR
+.\Play-PokeLife.cmd
+```
+
+逐项结果、素材登记和重开恢复步骤见 [B 线联调与验收](docs/B线联调与验收.md)。

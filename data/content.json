@@ -10,15 +10,19 @@
     "seed": {"name":"草地种子","meal":null,"travel":false},
     "pebble": {"name":"圆石纪念品","meal":null,"travel":false}
   },
+  "furniture": {
+    "bed": "床边 · 上床后开始睡觉，休息时体力回升。",
+    "bowl": "食盆旁 · 吃下一份基础口粮后，饱腹度增加。"
+  },
   "rates": {"satiety":6.0,"sleep":72.0,"idle_energy":4.0,"walk_energy":16.0,"cleanliness":5.0,"mood":3.0,"health":4.0,"bowel":2.0,"social":5.0},
   "journal": {
-    "adopt":"{name} 第一次来到{place}。",
-    "pet":"{name} 停下来，享受了一会儿抚摸。",
+    "adopt":"{name} 在 {time} 第一次踏上{place}。",
+    "pet":"{name} 在 {time} 停在{place}，让你摸了摸脑袋。",
     "feed":"{name} 好好吃了一顿。",
     "bath":"{name} 抖掉了身上的水珠。",
-    "trip":"{name} 从{place}回来，把路上的见闻带回了家。",
-    "postcard_sunny":"今天去{place}，阳光暖暖的。下次还想来。——{name}",
-    "postcard_rain":"{place} 下了阵雨，我躲在一片大叶子底下。——{name}",
+    "trip":"{name} 在 {time} 从{place}回来，脚边还沾着几片草叶。",
+    "postcard_sunny":"草地来信 · 晴天\n今天去{place}，阳光暖暖的。下次还想来。——{name}",
+    "postcard_rain":"草地来信 · 雨天\n{place} 下了阵雨，我躲在一片大叶子底下。——{name}",
     "meet":"{name} 在{place}碰见了新朋友。",
     "evolve":"{name} 在陪伴中成长为了{place}。"
   }

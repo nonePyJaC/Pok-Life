@@ -879,11 +879,13 @@ impl App {
                 let id = self.selection()?;
                 let now = Instant::now();
                 self.session.imitate_eevee(id, self.eevee.is_some(), now)?;
+                self.session.notice.clear();
                 self.update_panel(now);
             }
             RESTORE_FORM => {
                 let id = self.selection()?;
                 self.session.restore_form(id);
+                self.session.notice = format!("{} 恢复了原形。", self.session.world.pet(id)?.name);
                 self.update_panel(Instant::now());
             }
             NEXT => {
@@ -1243,7 +1245,7 @@ impl App {
                     id,
                     done: now + Duration::from_secs(2),
                 });
-                self.session.notice = "正在洗澡。".into();
+                self.session.notice = "泡沫打好了，正在洗澡。".into();
             }
             _ => {
                 self.session
@@ -1353,7 +1355,7 @@ impl App {
         let page = match panel.page {
             Page::Adopt => "给新朋友起个名字。确认后，它会在桌面出现。".to_owned(),
             Page::Status => match pet {
-                Some(pet) => format!("{} · {}{}\r\n\r\n饱腹 {:.0}    体力 {:.0}\r\n清洁 {:.0}    心情 {:.0}\r\n健康 {:.0}    亲密 {}    成长 {}\r\n\r\n{}\r\n树果 {}    待清扫 {}    行囊 {}",
+                Some(pet) => format!("{} · {}{}\r\n\r\n{}\r\n健康 {:.0}    亲密 {}    成长 {}\r\n\r\n{}\r\n树果 {}    待清扫 {}    行囊 {}",
                     pet.name, if world.away(pet.id) { "草地旅行中" } else {
                         match self.effect.as_ref().filter(|effect| effect.id() == pet.id) {
                             Some(Effect::Feeding { arrived: Some(_), .. }) => "进食",
@@ -1368,8 +1370,7 @@ impl App {
                         " · 暂用露芽外观"
                     } else {
                         ""
-                    }, pet.stats.satiety, pet.stats.energy, pet.stats.cleanliness,
-                    pet.stats.mood, pet.stats.health, pet.bond, pet.experience,
+                    }, pet.stats.status_lines(), pet.stats.health, pet.bond, pet.experience,
                     pet.response, world.quantity("berry"), world.mess.len(), if world.packed.is_some() { "已准备" } else { "空" }),
                 None => "还没有宠物。从「领养」开始。".into(),
             },
@@ -1390,8 +1391,9 @@ impl App {
                 if text.is_empty() { text = "还没有日记。".into(); }
                 text
             }
-            Page::House => format!("{}的小屋\r\n\r\n把床留给困了的宠物，食盆提供基础口粮。\r\n展示柜 · {}",
+            Page::House => format!("{}的小屋\r\n\r\n{}\r\n{}\r\n展示柜 · {}",
                 pet.map_or("宠物", |p| p.name.as_str()),
+                self.session.content.furniture["bed"], self.session.content.furniture["bowl"],
                 world.display_case.as_ref().and_then(|key| self.session.content.items.get(key)).map_or("空", |item| item.name.as_str())),
             Page::Dex => self.session.content.species.iter().map(|(id, species)| {
                 let sighting = world.dex.get(id);

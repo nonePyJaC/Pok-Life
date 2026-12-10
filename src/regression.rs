@@ -445,3 +445,49 @@ fn leaving_for_a_trip_clears_imitation_before_it_expires() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn player_content_uses_event_time_and_the_selected_pet() {
+    use crate::game::clamp_stat;
+    assert_eq!([-1, 50, 101].map(clamp_stat), [0, 50, 100]);
+    let (content, world, id) = family();
+    let pet = world.pet(id).unwrap();
+    assert!(pet.stats.status_lines().contains("清洁 76    心情 74"));
+    for name in ["毛毛", "小百"] {
+        let note = content.entry("adopt", name, "桌面", 3660);
+        assert_eq!(note, format!("{name} 在 01:01 UTC 第一次踏上桌面。"));
+        let card = content.entry("postcard_sunny", name, "南边草地", 3660);
+        assert!(card.starts_with("草地来信 · 晴天\n"));
+        assert!(card.contains("南边草地") && card.ends_with(name));
+    }
+}
+
+#[test]
+fn eevee_care_and_next_day_visit_survive_reopening() -> io::Result<()> {
+    let temp = Temp::new();
+    let content = Content::default();
+    let mut world = World::new(START);
+    let id = world.adopt("毛毛", EEVEE, &content).unwrap();
+    world.care(id, Care::Pet, &content).unwrap();
+    world.care(id, Care::FeedBerry, &content).unwrap();
+    world.care(id, Care::Bath, &content).unwrap();
+    world.pets[0].stats.bowel = 75.0;
+    world.advance(START + 1, &content, false, false, 1800, None);
+    assert!(world.clear_mess(world.mess[0]));
+    assert!(world.mess.is_empty());
+    Store::open(&temp.0)?.save(&world)?;
+    let mut replay = Session::open(Store::open(&temp.0)?)?;
+    replay.advance(START + 86400, true, 1800, None)?;
+    assert_eq!(replay.world.pet(id).unwrap().name, "毛毛");
+    assert_eq!(replay.world.quantity("berry"), 2);
+    for action in ["adopt", "pet", "feed", "bath"] {
+        assert!(replay.world.diary.iter().any(|e| e.pet == id && e.kind == action));
+    }
+    let satiety = replay.world.pet(id).unwrap().stats.satiety;
+    assert!(satiety < world.pet(id).unwrap().stats.satiety);
+    drop(replay);
+    let mut again = Session::open(Store::open(&temp.0)?)?;
+    again.advance(START + 86400, true, 1800, None)?;
+    assert_eq!(again.world.pet(id).unwrap().stats.satiety, satiety);
+    Ok(())
+}

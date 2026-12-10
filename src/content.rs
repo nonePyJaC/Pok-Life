@@ -52,6 +52,7 @@ pub(crate) struct Content {
     pub items: BTreeMap<String, Item>,
     pub rates: Rates,
     pub journal: BTreeMap<String, String>,
+    pub furniture: BTreeMap<String, String>,
 }
 
 impl Default for Content {
@@ -136,7 +137,7 @@ impl Content {
         (content, warnings)
     }
 
-    pub fn entry(&self, key: &str, name: &str, place: &str) -> String {
+    pub fn entry(&self, key: &str, name: &str, place: &str, at: i64) -> String {
         let template = self
             .journal
             .get(key)
@@ -151,6 +152,11 @@ impl Content {
                         "name}" => {
                             output.push_str(prefix);
                             output.push_str(name);
+                        }
+                        "time}" => {
+                            let minutes = at.rem_euclid(86_400) / 60;
+                            output.push_str(prefix);
+                            output.push_str(&format!("{:02}:{:02} UTC", minutes / 60, minutes % 60));
                         }
                         "place}" => {
                             output.push_str(prefix);
