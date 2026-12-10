@@ -1,7 +1,7 @@
 use crate::{
     desktop::{checked, pump, Layer, TestDesktop},
     game::{Activity, Care, World},
-    session::Session,
+    session::{Session, DITTO, EEVEE},
     sprite::{AnimationSet, Pose},
     storage::{self, Store},
 };
@@ -244,6 +244,8 @@ const PAUSE: usize = 129;
 const HIDE_APP: usize = 130;
 const OLDER: usize = 131;
 const NEWER: usize = 132;
+const IMITATE_EEVEE: usize = 133;
+const RESTORE_FORM: usize = 134;
 
 struct Panel {
     window: Window,
@@ -256,7 +258,7 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(page: Page, session: &Session) -> io::Result<Self> {
+    fn new(page: Page, session: &Session, eevee_ready: bool) -> io::Result<Self> {
         let title = match page {
             Page::Status => "宠物状态",
             Page::Settings => "设置",
@@ -305,24 +307,7 @@ impl Panel {
                 WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
                 [72, 290, 240, 150],
             )?;
-            species = if session.world.pets.is_empty()
-                && asset_root()?.join("eevee/idle.plf").is_file()
-            {
-                vec!["eevee".to_owned()]
-            } else {
-                session
-                    .content
-                    .species
-                    .keys()
-                    .filter(|id| {
-                        id.as_str() != "bloom"
-                            && (id.as_str() != "eevee"
-                                || asset_root()
-                                    .is_ok_and(|root| root.join("eevee/idle.plf").is_file()))
-                    })
-                    .cloned()
-                    .collect()
-            };
+            species = session.adoptable_species(eevee_ready);
             for id in &species {
                 let label = &session.content.species[id].name;
                 unsafe {
@@ -490,7 +475,8 @@ fn menu(owner: HWND, items: &[(usize, &str)]) -> usize {
             return 0;
         }
         for (id, name) in items {
-            AppendMenuW(menu, MF_STRING, *id, wide(name).as_ptr());
+            let flags = if *id == 0 { MF_GRAYED } else { MF_STRING };
+            AppendMenuW(menu, flags, *id, wide(name).as_ptr());
         }
         let mut point = POINT { x: 0, y: 0 };
         GetCursorPos(&mut point);
@@ -636,7 +622,7 @@ struct Animal {
     pose: Pose,
     frame: usize,
     size: i32,
-    species: String,
+    appearance: String,
     next_frame: Instant,
     feedback: Instant,
     visible: bool,
@@ -655,7 +641,7 @@ impl Animal {
             pose: Pose::Idle,
             frame: 0,
             size: 0,
-            species: String::new(),
+            appearance: String::new(),
             next_frame: now,
             feedback: now,
             visible: false,
@@ -708,6 +694,7 @@ struct App {
     panel: Option<Panel>,
     animals: BTreeMap<u64, Animal>,
     images: BTreeMap<String, AnimationSet>,
+    eevee: Option<AnimationSet>,
     mess: BTreeMap<u64, Layer>,
     selected: Option<u64>,
     moving: bool,
@@ -730,7 +717,26 @@ pub(crate) enum Smoke {
 }
 
 impl App {
-    fn start(controller: Window, session: Session, smoke: Option<Smoke>) -> io::Result<Self> {
+    fn start(
+        controller: Window,
+        mut session: Session,
+        smoke: Option<Smoke>,
+        eevee_dir: &Path,
+    ) -> io::Result<Self> {
+        let eevee = match AnimationSet::load(eevee_dir) {
+            Ok(assets) => Some(assets),
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound
+                    || eevee_dir.is_dir()
+                    || session.world.pets.iter().any(|pet| pet.species == EEVEE)
+                {
+                    session
+                        .asset_notices
+                        .push(format!("伊布动画不可用：{error}"));
+                }
+                None
+            }
+        };
         let selected = session.world.pets.first().map(|pet| pet.id);
         let tray = if smoke.is_none() {
             Some(Tray::add(controller.0)?)
@@ -746,6 +752,7 @@ impl App {
             panel: None,
             animals: BTreeMap::new(),
             images: BTreeMap::new(),
+            eevee,
             mess: BTreeMap::new(),
             moving: false,
             drag: None,
@@ -763,8 +770,8 @@ impl App {
     }
 
     fn page(&mut self, page: Page) -> io::Result<()> {
-        self.panel = Some(Panel::new(page, &self.session)?);
-        self.update_panel();
+        self.panel = Some(Panel::new(page, &self.session, self.eevee.is_some())?);
+        self.update_panel(Instant::now());
         Ok(())
     }
 
@@ -867,6 +874,17 @@ impl App {
                 );
                 self.panel = None;
                 self.session.notice.clear();
+            }
+            IMITATE_EEVEE => {
+                let id = self.selection()?;
+                let now = Instant::now();
+                self.session.imitate_eevee(id, self.eevee.is_some(), now)?;
+                self.update_panel(now);
+            }
+            RESTORE_FORM => {
+                let id = self.selection()?;
+                self.session.restore_form(id);
+                self.update_panel(Instant::now());
             }
             NEXT => {
                 self.journal_page = 0;
@@ -1071,19 +1089,8 @@ impl App {
             WM_RBUTTONUP => {
                 self.selected = Some(id);
                 let focus = unsafe { GetForegroundWindow() };
-                let choice = menu(
-                    self.controller.0,
-                    &[
-                        (STATUS, "状态"),
-                        (MOVE, "移动"),
-                        (FEED, "喂树果"),
-                        (KIBBLE, "喂口粮"),
-                        (BATH, "洗澡"),
-                        (CANCEL, "取消照顾"),
-                        (CLEAN, "打扫"),
-                        (HIDE, "隐藏"),
-                    ],
-                );
+                let items = self.pet_menu_items(id, Instant::now());
+                let choice = menu(self.controller.0, &items);
                 if unsafe { GetForegroundWindow() == self.controller.0 && IsWindow(focus) != 0 } {
                     unsafe {
                         SetForegroundWindow(focus);
@@ -1291,7 +1298,36 @@ impl App {
         }
     }
 
-    fn update_panel(&mut self) {
+    fn pet_menu_items(&self, id: u64, now: Instant) -> Vec<(usize, &'static str)> {
+        let mut items = vec![
+            (STATUS, "状态"),
+            (MOVE, "移动"),
+            (FEED, "喂树果"),
+            (KIBBLE, "喂口粮"),
+            (BATH, "洗澡"),
+            (CANCEL, "取消照顾"),
+            (CLEAN, "打扫"),
+            (HIDE, "隐藏"),
+        ];
+        if self
+            .session
+            .world
+            .pet(id)
+            .is_ok_and(|pet| pet.species == DITTO)
+        {
+            let appearance = if self.session.is_imitating(id, now) {
+                (RESTORE_FORM, "恢复原形")
+            } else if self.eevee.is_some() {
+                (IMITATE_EEVEE, "变成伊布")
+            } else {
+                (0, "变成伊布（缺少可用的伊布动画）")
+            };
+            items.insert(1, appearance);
+        }
+        items
+    }
+
+    fn update_panel(&mut self, now: Instant) {
         let world = &self.session.world;
         let pet = self.selected.and_then(|id| world.pet(id).ok());
         let settings = &self.session.settings;
@@ -1317,7 +1353,7 @@ impl App {
         let page = match panel.page {
             Page::Adopt => "给新朋友起个名字。确认后，它会在桌面出现。".to_owned(),
             Page::Status => match pet {
-                Some(pet) => format!("{} · {}\r\n\r\n饱腹 {:.0}    体力 {:.0}\r\n清洁 {:.0}    心情 {:.0}\r\n健康 {:.0}    亲密 {}    成长 {}\r\n\r\n{}\r\n树果 {}    待清扫 {}    行囊 {}",
+                Some(pet) => format!("{} · {}{}\r\n\r\n饱腹 {:.0}    体力 {:.0}\r\n清洁 {:.0}    心情 {:.0}\r\n健康 {:.0}    亲密 {}    成长 {}\r\n\r\n{}\r\n树果 {}    待清扫 {}    行囊 {}",
                     pet.name, if world.away(pet.id) { "草地旅行中" } else {
                         match self.effect.as_ref().filter(|effect| effect.id() == pet.id) {
                             Some(Effect::Feeding { arrived: Some(_), .. }) => "进食",
@@ -1325,6 +1361,13 @@ impl App {
                             Some(Effect::Bath { .. }) => "洗澡",
                             None => pet.activity.label(),
                         }
+                    }, if self.session.is_imitating(pet.id, now) {
+                        " · 正在模仿伊布"
+                    } else if !self.session.content.species.contains_key(&pet.species)
+                        || pet.species == EEVEE && self.eevee.is_none() {
+                        " · 暂用露芽外观"
+                    } else {
+                        ""
                     }, pet.stats.satiety, pet.stats.energy, pet.stats.cleanliness,
                     pet.stats.mood, pet.stats.health, pet.bond, pet.experience,
                     pet.response, world.quantity("berry"), world.mess.len(), if world.packed.is_some() { "已准备" } else { "空" }),
@@ -1362,11 +1405,15 @@ impl App {
                     sighting.map_or_else(String::new, |e| format!("  {}", date_utc(e.first_seen))), species.source)
             }).collect::<Vec<_>>().join("\r\n"),
         };
-        let display = if self.session.notice.is_empty() {
+        let mut display = if self.session.notice.is_empty() {
             page
         } else {
             format!("{}\r\n\r\n{page}", self.session.notice)
         };
+        if panel.page == Page::Settings && !self.session.asset_notices.is_empty() {
+            display.push_str("\r\n\r\n");
+            display.push_str(&self.session.asset_notices.join("\r\n"));
+        }
         panel.put(display);
     }
 
@@ -1423,34 +1470,38 @@ impl App {
                 }
                 continue;
             }
-            if !self.images.contains_key(&pet.species) {
+            let appearance = if self.session.is_imitating(pet.id, now) {
+                EEVEE
+            } else {
+                &pet.species
+            };
+            let eevee = self.eevee.as_ref().filter(|_| appearance == EEVEE);
+            if eevee.is_none() && !self.images.contains_key(appearance) {
                 let base = self
                     .session
                     .content
                     .species
-                    .get(&pet.species)
+                    .get(appearance)
                     .map(|s| s.sprite.as_str());
-                let assets = match base {
-                    Some("original_bloom") => AnimationSet::original(true),
-                    Some("original_sprout") | None => AnimationSet::original(false),
-                    Some(key) => {
-                        let dir = if key == "eevee" {
-                            asset_root()?.join(key)
-                        } else {
-                            self.session.store.root.join("packs").join(key)
-                        };
+                let assets = match (appearance, base) {
+                    ("bloom", _) => AnimationSet::original(true),
+                    ("sprout" | EEVEE, _) | (_, None) => AnimationSet::original(false),
+                    (_, Some(key)) => {
+                        let dir = self.session.store.root.join("packs").join(key);
                         match AnimationSet::load(&dir) {
                             Ok(assets) => assets,
                             Err(e) => {
-                                self.session.notice = format!("角色素材不可用，暂用露芽外观。{e}");
+                                self.session
+                                    .asset_notices
+                                    .push(format!("角色素材不可用，暂用露芽外观。{e}"));
                                 AnimationSet::original(false)
                             }
                         }
                     }
                 };
-                self.images.insert(pet.species.clone(), assets);
+                self.images.insert(appearance.to_owned(), assets);
             }
-            let assets = &self.images[&pet.species];
+            let assets = eevee.unwrap_or_else(|| &self.images[appearance]);
             let effect = self.effect.as_ref().filter(|e| e.id() == pet.id);
             let mut pose = match (self.smoke, effect) {
                 (Some(Smoke::Walk), _) => Pose::Walk,
@@ -1480,17 +1531,24 @@ impl App {
             } else {
                 u8::from(now < animal.feedback)
             };
+            let appearance_changed = animal.appearance != appearance;
             let change = animal.pose != pose
-                || animal.species != pet.species
+                || appearance_changed
                 || animal.size != scale
                 || animal.painted_feedback != lit
                 || !animal.visible;
             let frame_due = now >= animal.next_frame
                 && self.smoke != Some(Smoke::Static)
                 && (!settings.paused || effect.is_some());
+            let work = (
+                area.work.left,
+                area.work.top,
+                area.work.right,
+                area.work.bottom,
+            );
             if change || frame_due {
                 let (count, _) = assets.count(pose);
-                if animal.pose != pose || animal.species != pet.species {
+                if animal.pose != pose || appearance_changed {
                     animal.frame = 0;
                 } else if frame_due {
                     animal.frame = (animal.frame + 1) % count;
@@ -1502,20 +1560,20 @@ impl App {
                 }
                 let width = frame.width * scale;
                 let height = frame.height * scale;
-                let point =
-                    anchor_position(animal.foot, frame.anchor, (width, height), scale, area.work);
+                let point = frame.position(animal.foot, scale, work);
                 animal.layer.submit(width, height, &pixels, Some(point))?;
                 self.draws += 1;
                 animal.top_left = point;
                 animal.next_frame = now + Duration::from_millis(u64::from(frame.millis));
                 animal.pose = pose;
                 animal.size = scale;
-                animal.species.clone_from(&pet.species);
+                if appearance_changed {
+                    appearance.clone_into(&mut animal.appearance);
+                }
                 animal.painted_feedback = lit;
             } else {
                 let frame = assets.frame(pose, animal.direction, animal.frame);
-                let size = (frame.width * scale, frame.height * scale);
-                let point = anchor_position(animal.foot, frame.anchor, size, scale, area.work);
+                let point = frame.position(animal.foot, scale, work);
                 if point != animal.top_left {
                     animal.layer.relocate(point.0, point.1)?;
                     animal.top_left = point;
@@ -1648,7 +1706,12 @@ mod tests {
         ACTIVE.set(true);
         let controller = control_window(TITLE, WS_OVERLAPPED, 1, 1)?;
         let session = Session::open(Store::open(&temp.0)?)?;
-        let mut app = App::start(controller, session, Some(Smoke::Static))?;
+        let mut app = App::start(
+            controller,
+            session,
+            Some(Smoke::Static),
+            &temp.0.join("eevee"),
+        )?;
         let panel = app.panel.as_ref().unwrap();
         unsafe {
             SetWindowTextW(panel.name, wide("测试伊布").as_ptr());
@@ -1695,6 +1758,102 @@ mod tests {
         assert!(reloaded.settings.hidden);
         assert_eq!(reloaded.world.pet(id).unwrap().name, "测试伊布");
         assert_eq!(reloaded.world.quantity("berry"), 2);
+        ditto_play_flow()?;
+        Ok(())
+    }
+
+    fn adopt_from_panel(app: &mut App, species: &str, name: &str) -> io::Result<u64> {
+        app.command(ADOPT)?;
+        let panel = app.panel.as_ref().unwrap();
+        let index = panel.species.iter().position(|id| id == species).unwrap();
+        unsafe {
+            SetWindowTextW(panel.name, wide(name).as_ptr());
+            SendMessageW(panel.dropdown, CB_SETCURSEL, index, 0);
+            SendMessageW(panel.window.0, WM_COMMAND, CONFIRM, 0);
+        }
+        app.inputs()?;
+        assert!(app.panel.is_none());
+        Ok(app.selected.unwrap())
+    }
+
+    fn ditto_play_flow() -> io::Result<()> {
+        use crate::regression::{install_ditto_fixture, write_animation_fixture, Temp};
+
+        let temp = Temp::new();
+        let eevee_dir = temp.0.join(EEVEE);
+        write_animation_fixture(&eevee_dir, true)?;
+        install_ditto_fixture(&temp.0)?;
+        let controller = control_window(TITLE, WS_OVERLAPPED, 1, 1)?;
+        let session = Session::open(Store::open(&temp.0)?)?;
+        let mut app = App::start(controller, session, Some(Smoke::Static), &eevee_dir)?;
+        let eevee = adopt_from_panel(&mut app, EEVEE, "毛毛")?;
+        let ditto = adopt_from_panel(&mut app, DITTO, "小百")?;
+        assert_eq!(app.session.world.quantity("berry"), 3);
+        app.smoke = None;
+        app.session.setting(|s| s.hide_fullscreen = false)?;
+        let now = Instant::now();
+        app.sync_animals(now)?;
+        let initial = &app.animals[&ditto];
+        let (foot, start_x, scale) = (initial.foot, initial.top_left.0, initial.size);
+        assert_eq!(initial.appearance, DITTO);
+        assert_eq!(app.pet_menu_items(ditto, now)[1].0, IMITATE_EEVEE);
+        assert!(!app
+            .pet_menu_items(eevee, now)
+            .iter()
+            .any(|i| i.0 == IMITATE_EEVEE));
+
+        app.command(STATUS)?;
+        app.command(FEED)?;
+        let started = Instant::now();
+        let Some(Effect::Feeding { arrived, .. }) = &mut app.effect else {
+            panic!("food was not placed");
+        };
+        *arrived = Some(started);
+        app.sync_animals(started)?;
+        assert_eq!(app.animals[&ditto].pose, Pose::Eat);
+        app.command(IMITATE_EEVEE)?;
+        app.sync_animals(Instant::now())?;
+        let transformed = &app.animals[&ditto];
+        assert_eq!(transformed.appearance, EEVEE);
+        assert_eq!(transformed.pose, Pose::Eat);
+        assert_eq!(transformed.foot, foot);
+        assert_eq!(transformed.top_left.0, start_x - scale);
+        assert!(app.panel.as_ref().unwrap().text.contains("正在模仿伊布"));
+        assert_eq!(app.pet_menu_items(ditto, Instant::now())[1].0, RESTORE_FORM);
+        app.advance_effect(started + Duration::from_secs(2));
+        assert_eq!(app.session.world.quantity("berry"), 2);
+        app.command(RESTORE_FORM)?;
+        app.sync_animals(Instant::now())?;
+        assert_eq!(app.animals[&ditto].appearance, DITTO);
+        assert_eq!(app.animals[&ditto].top_left.0, start_x);
+
+        app.command(SLEEP)?;
+        app.command(IMITATE_EEVEE)?;
+        app.sync_animals(Instant::now())?;
+        assert_eq!(app.animals[&ditto].pose, Pose::Sleep);
+        assert_eq!(app.animals[&ditto].appearance, EEVEE);
+        let due = app.session.next_appearance_change().unwrap();
+        assert!(app.session.expire_imitations(due));
+        app.sync_animals(due)?;
+        assert_eq!(app.animals[&ditto].appearance, DITTO);
+        assert_eq!(app.animals[&ditto].pose, Pose::Sleep);
+        app.command(IMITATE_EEVEE)?;
+        drop(app);
+
+        // A partial target must leave the saved Ditto drawable in its own form.
+        std::fs::remove_file(eevee_dir.join("sleep.plf"))?;
+        let controller = control_window(TITLE, WS_OVERLAPPED, 1, 1)?;
+        let session = Session::open(Store::open(&temp.0)?)?;
+        let mut app = App::start(controller, session, Some(Smoke::Static), &eevee_dir)?;
+        app.sync_animals(Instant::now())?;
+        assert_eq!(app.animals[&ditto].appearance, DITTO);
+        assert_eq!(app.session.world.pet(ditto).unwrap().name, "小百");
+        assert_eq!(app.session.world.quantity("berry"), 2);
+        assert_eq!(app.pet_menu_items(ditto, Instant::now())[1].0, 0);
+        app.command(SETTINGS)?;
+        app.session.notice = "一条新的操作提示。".into();
+        app.update_panel(Instant::now());
+        assert!(app.panel.as_ref().unwrap().text.contains("sleep.plf"));
         Ok(())
     }
 }
@@ -1721,19 +1880,6 @@ fn date_utc(timestamp: i64) -> String {
     } else {
         timestamp.to_string()
     }
-}
-
-fn anchor_position(
-    foot: (i32, i32),
-    anchor: (i32, i32),
-    size: (i32, i32),
-    scale: i32,
-    work: RECT,
-) -> (i32, i32) {
-    (
-        (foot.0 - anchor.0 * scale).clamp(work.left, work.left.max(work.right - size.0)),
-        (foot.1 - anchor.1 * scale).clamp(work.top, work.top.max(work.bottom - size.1)),
-    )
 }
 
 fn foam(pixels: &mut [u8], width: i32, scale: i32) {
@@ -1766,11 +1912,12 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
         Err(e) => return Err(e),
     };
     let mut session = Session::open(store)?;
+    let eevee_dir = asset_root()?.join(EEVEE);
     if smoke.is_some() {
         // Bench mode keeps a synthetic pet in its own directory and desktop.
         session.world = World::new(storage::now());
-        let species = if asset_root()?.join("eevee/idle.plf").is_file() {
-            "eevee"
+        let species = if AnimationSet::load(&eevee_dir).is_ok() {
+            EEVEE
         } else {
             "sprout"
         };
@@ -1795,7 +1942,7 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
     ACTIVE.set(true);
     TASKBAR.set(unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) });
     let controller = control_window(TITLE, WS_OVERLAPPED, 1, 1)?;
-    let mut app = App::start(controller, session, smoke.map(|s| s.0))?;
+    let mut app = App::start(controller, session, smoke.map(|s| s.0), &eevee_dir)?;
     let start = Instant::now();
     let end = smoke.map(|(_, seconds)| start + Duration::from_secs(seconds));
     let mut next_life = start + Duration::from_secs(1);
@@ -1805,11 +1952,11 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
     let mut clock = (start, storage::now());
     let mut last_pointer_active = false;
     while !app.quit {
-        let now = Instant::now();
-        if end.is_some_and(|end| now >= end) {
+        if end.is_some_and(|end| Instant::now() >= end) {
             break;
         }
         let resumed = app.inputs()?;
+        let now = Instant::now();
         let wall = storage::now();
         let logical = clock.1 + now.duration_since(clock.0).as_secs() as i64;
         if resumed || wall > logical + 30 || wall < logical - 30 {
@@ -1837,8 +1984,12 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
                     app.effect.as_ref().map(Effect::id),
                 )?;
             }
-            app.update_panel();
+            app.update_panel(now);
             next_life = now + Duration::from_secs(1);
+        }
+        if app.session.expire_imitations(now) {
+            app.update_panel(now);
+            next_window = now;
         }
         let animated_movement = smoke.is_some_and(|s| s.0 == Smoke::Walk)
             || smoke.is_none()
@@ -1891,6 +2042,9 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
         }
         if let Some(frame) = frame {
             deadline = deadline.min(frame);
+        }
+        if let Some(appearance) = app.session.next_appearance_change() {
+            deadline = deadline.min(appearance);
         }
         if pointer_active {
             deadline = deadline.min(next_motion);

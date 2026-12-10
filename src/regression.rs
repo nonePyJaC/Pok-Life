@@ -1,14 +1,15 @@
 use crate::{
     content::Content,
     game::{Activity, Care, World, SAVE_VERSION},
-    session::Session,
+    session::{Session, DITTO, EEVEE},
     sprite::{AnimationSet, Pose},
     storage::Store,
 };
 use std::{
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
 
 const START: i64 = 1_800_000_000;
@@ -271,4 +272,176 @@ fn invalid_mod_leaves_base_assets_and_optional_actions_fall_back() {
         original.frame(Pose::Idle, 0, 0).draw(4, false).len(),
         11 * 11 * 4 * 16
     );
+}
+
+pub(crate) fn write_animation_fixture(dir: &Path, bloom: bool) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let images = AnimationSet::original(bloom);
+    for pose in [Pose::Idle, Pose::Walk, Pose::Sleep, Pose::Eat] {
+        let mut clip = b"PLF2".to_vec();
+        let (count, directions) = images.count(pose);
+        let first = images.frame(pose, 0, 0);
+        for value in [
+            first.width as u32,
+            first.height as u32,
+            count as u32,
+            directions as u32,
+        ] {
+            clip.extend(value.to_le_bytes());
+        }
+        for direction in 0..directions {
+            for index in 0..count {
+                let frame = images.frame(pose, direction, index);
+                let x = frame.anchor.0 + i32::from(bloom);
+                for value in [frame.millis, x as u32, frame.anchor.1 as u32] {
+                    clip.extend(value.to_le_bytes());
+                }
+                clip.extend(&frame.pixels);
+            }
+        }
+        fs::write(dir.join(format!("{}.plf", pose.file())), clip)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn install_ditto_fixture(data: &Path) -> io::Result<()> {
+    let packs = data.join("packs");
+    write_animation_fixture(&packs.join(DITTO), false)?;
+    fs::write(
+        packs.join("ditto.json"),
+        include_bytes!("../docs/examples/ditto.json"),
+    )
+}
+
+#[test]
+fn ditto_resource_pack_uses_the_existing_adoption_and_save_flow() -> io::Result<()> {
+    let temp = Temp::new();
+    install_ditto_fixture(&temp.0)?;
+    let store = Store::open(&temp.0)?;
+    let mut session = Session::open(store)?;
+    assert_eq!(session.adoptable_species(true), [EEVEE]);
+    assert_eq!(session.adoptable_species(false), ["sprout"]);
+    let eevee = session
+        .change(|world, content| world.adopt("毛毛", EEVEE, content))
+        .unwrap();
+    assert!(session.adoptable_species(true).iter().any(|id| id == DITTO));
+    assert_eq!(session.world.quantity("berry"), 3);
+    drop(session);
+
+    let mut session = Session::open(Store::open(&temp.0)?)?;
+    let ditto = session
+        .change(|world, content| world.adopt("小百", DITTO, content))
+        .unwrap();
+    assert_ne!(eevee, ditto);
+    assert_eq!(session.world.quantity("berry"), 3);
+    session
+        .change(|world, content| world.care(ditto, Care::FeedBerry, content))
+        .unwrap();
+    let satiety = session.world.pet(ditto).unwrap().stats.satiety;
+    let eat = temp.0.join("packs/ditto/eat.plf");
+    let uninstalled = temp.0.join("eat.plf");
+    drop(session);
+
+    fs::rename(&eat, &uninstalled)?;
+    let fallback = Session::open(Store::open(&temp.0)?)?;
+    assert!(fallback
+        .asset_notices
+        .iter()
+        .any(|notice| notice.contains("eat.plf")));
+    assert!(!fallback
+        .adoptable_species(true)
+        .iter()
+        .any(|id| id == DITTO));
+    assert_eq!(fallback.world.pet(ditto).unwrap().species, DITTO);
+    assert_eq!(fallback.world.pet(ditto).unwrap().stats.satiety, satiety);
+    assert_eq!(fallback.world.pet(eevee).unwrap().name, "毛毛");
+    assert_eq!(fallback.world.quantity("berry"), 2);
+    drop(fallback);
+
+    fs::rename(uninstalled, eat)?;
+    let restored = Session::open(Store::open(&temp.0)?)?;
+    assert!(restored.asset_notices.is_empty());
+    assert_eq!(restored.world.pet(ditto).unwrap().name, "小百");
+    assert_eq!(restored.world.pet(ditto).unwrap().stats.satiety, satiety);
+    assert!(restored.world.dex[DITTO].adopted);
+    Ok(())
+}
+
+#[test]
+fn imitation_timers_are_independent_and_temporary() -> io::Result<()> {
+    let temp = Temp::new();
+    install_ditto_fixture(&temp.0)?;
+    let mut session = Session::open(Store::open(&temp.0)?)?;
+    let original = session.change(|w, c| w.adopt("露芽", "sprout", c)).unwrap();
+    let first = session.change(|w, c| w.adopt("小百", DITTO, c)).unwrap();
+    let second = session.change(|w, c| w.adopt("小变", DITTO, c)).unwrap();
+    let now = Instant::now();
+    assert!(session.imitate_eevee(original, true, now).is_err());
+    assert!(session.imitate_eevee(first, false, now).is_err());
+    session.imitate_eevee(first, true, now).unwrap();
+    session
+        .imitate_eevee(second, true, now + Duration::from_secs(2))
+        .unwrap();
+    session
+        .imitate_eevee(first, true, now + Duration::from_secs(15))
+        .unwrap();
+    assert!(session.is_imitating(first, now + Duration::from_secs(29)));
+    assert!(session.expire_imitations(now + Duration::from_secs(30)));
+    assert!(!session.is_imitating(first, now + Duration::from_secs(30)));
+    assert!(session.is_imitating(second, now + Duration::from_secs(30)));
+    session
+        .imitate_eevee(first, true, now + Duration::from_secs(30))
+        .unwrap();
+    session.restore_form(second);
+    assert!(session.is_imitating(first, now + Duration::from_secs(31)));
+    assert!(!session.is_imitating(second, now + Duration::from_secs(31)));
+
+    session
+        .change(|w, c| w.care(first, Care::FeedBerry, c))
+        .unwrap();
+    let satiety = session.world.pet(first).unwrap().stats.satiety;
+    drop(session);
+    let restored = Session::open(Store::open(&temp.0)?)?;
+    assert!(!restored.is_imitating(first, now + Duration::from_secs(31)));
+    assert_eq!(restored.world.pet(first).unwrap().species, DITTO);
+    assert_eq!(restored.world.pet(first).unwrap().stats.satiety, satiety);
+    assert_eq!(restored.world.quantity("berry"), 2);
+    assert!(restored.world.dex[DITTO].adopted && !restored.world.dex.contains_key(EEVEE));
+    Ok(())
+}
+
+#[test]
+fn leaving_for_a_trip_clears_imitation_before_it_expires() -> io::Result<()> {
+    let temp = Temp::new();
+    install_ditto_fixture(&temp.0)?;
+    let store = Store::open(&temp.0)?;
+    store.save(&World::new(START))?;
+    let mut session = Session::open(store)?;
+    let resident = session.change(|w, c| w.adopt("露芽", "sprout", c)).unwrap();
+    let ditto = session
+        .change(|w, c| {
+            let id = w.adopt("旅行者", DITTO, c)?;
+            w.pets.iter_mut().find(|p| p.id == id).unwrap().active = 100;
+            Ok(id)
+        })
+        .unwrap();
+    let now = Instant::now();
+    session.imitate_eevee(ditto, true, now).unwrap();
+    session.change(World::toggle_pack).unwrap();
+    session.advance(START + 1, false, 5, Some(resident))?;
+    assert!(session.world.away(ditto));
+    assert!(!session.is_imitating(ditto, now + Duration::from_secs(1)));
+    assert!(session
+        .imitate_eevee(ditto, true, now + Duration::from_secs(1))
+        .is_err());
+
+    session.advance(START + 6, false, 5, None)?;
+    assert!(!session.world.away(ditto));
+    assert!(!session.is_imitating(ditto, now + Duration::from_secs(6)));
+    assert_eq!(session.world.pet(ditto).unwrap().species, DITTO);
+    assert_eq!(
+        session.world.quantity("pebble") + session.world.quantity("seed"),
+        1
+    );
+    Ok(())
 }

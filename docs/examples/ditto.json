@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "species": {
+    "ditto": {
+      "name": "百变怪",
+      "source": "本地素材，安装时填写作者和出处",
+      "sprite": "ditto",
+      "activity": 50,
+      "sociability": 60,
+      "appetite": 50
+    }
+  }
+}

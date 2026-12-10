@@ -3,7 +3,15 @@ use crate::{
     game::World,
     storage::{Settings, Store},
 };
-use std::io;
+use std::{
+    collections::BTreeMap,
+    io,
+    time::{Duration, Instant},
+};
+
+pub(crate) const DITTO: &str = "ditto";
+pub(crate) const EEVEE: &str = "eevee";
+const IMITATION_DURATION: Duration = Duration::from_secs(30);
 
 pub(crate) struct Session {
     pub store: Store,
@@ -11,6 +19,8 @@ pub(crate) struct Session {
     pub settings: Settings,
     pub content: Content,
     pub notice: String,
+    pub asset_notices: Vec<String>,
+    imitations: BTreeMap<u64, Instant>,
 }
 
 impl Session {
@@ -18,20 +28,21 @@ impl Session {
         let (world, recovered) = store.load()?;
         let settings = store.settings()?;
         let (content, warnings) = Content::with_packs(&store.root.join("packs"));
-        let mut notice = if recovered {
+        let notice = if recovered {
             "已恢复上一次有效的存档。".to_owned()
         } else {
             String::new()
         };
-        if !warnings.is_empty() {
-            notice.push_str(&format!("部分资源包未加载：{}", warnings.join(" / ")));
-        }
+        let mut asset_notices = warnings
+            .into_iter()
+            .map(|warning| format!("资源包未加载：{warning}"))
+            .collect::<Vec<_>>();
         if world
             .pets
             .iter()
             .any(|p| !content.species.contains_key(&p.species))
         {
-            notice.push_str("部分宠物的资源包不可用，先用露芽外观显示。");
+            asset_notices.push("部分宠物的资源包不可用，先用露芽外观显示。".into());
         }
         Ok(Self {
             store,
@@ -39,7 +50,74 @@ impl Session {
             settings,
             content,
             notice,
+            asset_notices,
+            imitations: BTreeMap::new(),
         })
+    }
+
+    pub fn adoptable_species(&self, eevee_ready: bool) -> Vec<String> {
+        let first_adoption = self.world.pets.is_empty();
+        if first_adoption && eevee_ready {
+            return vec![EEVEE.into()];
+        }
+        self.content
+            .species
+            .keys()
+            .filter(|id| match id.as_str() {
+                "bloom" => false,
+                EEVEE => eevee_ready,
+                DITTO => !first_adoption,
+                _ => true,
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn imitate_eevee(
+        &mut self,
+        id: u64,
+        eevee_ready: bool,
+        now: Instant,
+    ) -> Result<(), String> {
+        if self.world.pet(id)?.species != DITTO {
+            return Err("百变怪可以模仿伊布。".into());
+        }
+        if self.world.away(id) {
+            return Err("旅行回家后就可以变身。".into());
+        }
+        if !eevee_ready {
+            return Err("伊布动画不可用，暂时无法变身。".into());
+        }
+        if !self.is_imitating(id, now) {
+            self.imitations.insert(id, now + IMITATION_DURATION);
+        }
+        Ok(())
+    }
+
+    pub fn is_imitating(&self, id: u64, now: Instant) -> bool {
+        self.imitations.get(&id).is_some_and(|&until| now < until)
+    }
+
+    pub fn restore_form(&mut self, id: u64) {
+        self.imitations.remove(&id);
+    }
+
+    pub fn expire_imitations(&mut self, now: Instant) -> bool {
+        let before = self.imitations.len();
+        self.imitations.retain(|_, until| now < *until);
+        self.imitations.len() != before
+    }
+
+    #[cfg(windows)]
+    pub fn next_appearance_change(&self) -> Option<Instant> {
+        self.imitations.values().copied().min()
+    }
+
+    fn restore_unavailable_pets(&mut self) {
+        let world = &self.world;
+        self.imitations.retain(|&id, _| {
+            !world.away(id) && world.pet(id).is_ok_and(|pet| pet.species == DITTO)
+        });
     }
 
     pub fn change<T>(
@@ -52,6 +130,7 @@ impl Session {
             .save(&updated)
             .map_err(|e| format!("保存失败：{e}"))?;
         self.world = updated;
+        self.restore_unavailable_pets();
         Ok(value)
     }
 
@@ -76,6 +155,7 @@ impl Session {
                 self.store.save(&updated)?;
             }
             self.world = updated;
+            self.restore_unavailable_pets();
         }
         Ok(())
     }

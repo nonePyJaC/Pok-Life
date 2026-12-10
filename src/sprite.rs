@@ -37,9 +37,73 @@ pub(crate) struct Frame {
     pub anchor: (i32, i32),
     pub millis: u32,
     pub pixels: Vec<u8>,
+    #[cfg(any(windows, test))]
+    visible_bounds: (i32, i32, i32, i32),
 }
 
 impl Frame {
+    fn new(width: i32, height: i32, anchor: (i32, i32), millis: u32, pixels: Vec<u8>) -> Self {
+        #[cfg(any(windows, test))]
+        let visible_bounds = {
+            let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+            for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+                if pixel[3] != 0 {
+                    let (x, y) = (i as i32 % width, i as i32 / width);
+                    left = left.min(x);
+                    top = top.min(y);
+                    right = right.max(x + 1);
+                    bottom = bottom.max(y + 1);
+                }
+            }
+            if right == 0 {
+                (0, 0, 0, 0)
+            } else {
+                (left, top, right, bottom)
+            }
+        };
+        Self {
+            width,
+            height,
+            anchor,
+            millis,
+            pixels,
+            #[cfg(any(windows, test))]
+            visible_bounds,
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn position(
+        &self,
+        foot: (i32, i32),
+        scale: i32,
+        bounds: (i32, i32, i32, i32),
+    ) -> (i32, i32) {
+        let (left, top, right, bottom) = self.visible_bounds;
+        // Transparent padding may extend outside the work area without moving the foot.
+        let clamp = |target: i32, edge_start: i32, edge_end: i32, min: i32, max: i32| {
+            let lower = edge_start - min * scale;
+            let upper = edge_end - max * scale;
+            i32::clamp(target, lower, upper.max(lower))
+        };
+        (
+            clamp(
+                foot.0 - self.anchor.0 * scale,
+                bounds.0,
+                bounds.2,
+                left,
+                right,
+            ),
+            clamp(
+                foot.1 - self.anchor.1 * scale,
+                bounds.1,
+                bounds.3,
+                top,
+                bottom,
+            ),
+        )
+    }
+
     pub fn draw(&self, scale: i32, lit: bool) -> Vec<u8> {
         let width = self.width as usize * 4;
         let mut pixels = Vec::with_capacity(self.pixels.len() * scale as usize * scale as usize);
@@ -100,13 +164,13 @@ impl Clip {
             {
                 return Err(invalid());
             }
-            frames.push(Frame {
-                width: width as i32,
-                height: height as i32,
-                anchor: (x as i32, y as i32),
+            frames.push(Frame::new(
+                width as i32,
+                height as i32,
+                (x as i32, y as i32),
                 millis,
-                pixels: chunk[12..].to_vec(),
-            });
+                chunk[12..].to_vec(),
+            ));
         }
         Ok(Self {
             directions: directions as usize,
@@ -181,11 +245,11 @@ impl AnimationSet {
                         pixels.extend_from_slice(&color);
                     }
                 }
-                frames.push(Frame {
-                    width: 11,
-                    height: 11,
-                    anchor: (5, 10),
-                    millis: if pose == Pose::Walk {
+                frames.push(Frame::new(
+                    11,
+                    11,
+                    (5, 10),
+                    if pose == Pose::Walk {
                         155
                     } else if index == 0 {
                         920
@@ -193,7 +257,7 @@ impl AnimationSet {
                         180
                     },
                     pixels,
-                });
+                ));
             }
             clips.insert(
                 pose,
@@ -337,5 +401,24 @@ mod tests {
         let mut frame = [0, 0, 0, 0, 4, 16, 32, 32, 1, 65, 255, 255];
         highlight(&mut frame);
         assert_eq!(frame, [0, 0, 0, 0, 18, 24, 32, 32, 128, 160, 255, 255]);
+    }
+
+    #[test]
+    fn transparent_padding_does_not_lift_the_foot_near_the_taskbar() {
+        let area = (0, 0, 100, 100);
+        let foot = (50, 98);
+        let original = AnimationSet::original(false);
+        let frame = original.frame(Pose::Idle, 0, 0);
+        let mut pixels = frame.pixels.clone();
+        pixels.resize(pixels.len() + 11 * 12 * 4, 0);
+        let padded = Frame::new(11, 23, frame.anchor, frame.millis, pixels);
+        for scale in [2, 3, 4] {
+            let expected = (
+                foot.0 - frame.anchor.0 * scale,
+                foot.1 - frame.anchor.1 * scale,
+            );
+            assert_eq!(frame.position(foot, scale, area), expected);
+            assert_eq!(padded.position(foot, scale, area), expected);
+        }
     }
 }
