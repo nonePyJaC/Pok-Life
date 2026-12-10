@@ -781,7 +781,7 @@ impl App {
             return constrain(foot, area);
         }
         let area = work_area((0, 0)).work;
-        (area.right - 220, area.bottom - 5)
+        (area.left + (area.right - area.left) / 2, area.bottom - 5)
     }
 
     fn selection(&mut self) -> Result<u64, String> {
@@ -1615,7 +1615,7 @@ impl App {
         Ok(())
     }
 
-    fn motion(&mut self) -> io::Result<()> {
+    fn motion(&mut self, now: Instant) -> io::Result<()> {
         if self.moving && unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE)) } < 0 {
             self.finish_drag(true)?;
         }
@@ -1666,17 +1666,13 @@ impl App {
                             .is_ok_and(|p| p.activity == Activity::Walk) =>
                 {
                     let range = self.session.settings.range;
-                    let left = (animal.home - range).max(area.left + 45);
-                    let right = (animal.home + range).min(area.right - 45);
-                    let target = animal.target.unwrap_or(right);
-                    let target = if target <= animal.foot.0 && target <= left {
-                        right
-                    } else if target >= right && target <= animal.foot.0 {
-                        left
-                    } else if target < left || target > right {
-                        right
-                    } else {
-                        target
+                    let left = constrain((animal.home - range, animal.foot.1), area).0;
+                    let right = constrain((animal.home + range, animal.foot.1), area).0;
+                    let x = animal.foot.0;
+                    let target = match animal.target {
+                        Some(goal) if (goal == left || goal == right) && x != goal => goal,
+                        _ if x - left >= right - x => left,
+                        _ => right,
                     };
                     animal.target = Some(target);
                     target - animal.foot.0
@@ -1687,7 +1683,7 @@ impl App {
                 let direction = if step > 0 { 2 } else { 6 };
                 if animal.direction != direction {
                     animal.direction = direction;
-                    animal.next_frame = Instant::now();
+                    animal.next_frame = now;
                 }
                 animal.foot.0 += step.clamp(-4, 4);
             }
@@ -1724,6 +1720,26 @@ mod tests {
         assert!(app.panel.is_none());
         assert_eq!(app.session.world.pets.len(), 1);
         app.sync_animals(Instant::now())?;
+        // Start at the right endpoint and verify two complete turns under the real motion loop.
+        app.smoke = Some(Smoke::Walk);
+        let old_range = app.session.settings.range;
+        app.session.settings.range = 80;
+        let foot = app.animals[&id].foot;
+        let area = work_area(foot).work;
+        let left = constrain((foot.0 - 80, foot.1), area).0;
+        let right = constrain((foot.0 + 80, foot.1), area).0;
+        let animal = app.animals.get_mut(&id).unwrap();
+        animal.foot.0 = right;
+        animal.target = Some(right);
+        let now = Instant::now();
+        for endpoint in [left, right] {
+            for _ in 0..(right - left + 3) / 4 {
+                app.motion(now)?;
+            }
+            assert_eq!(app.animals[&id].foot.0, endpoint, "walk the full return leg");
+        }
+        app.session.settings.range = old_range;
+        app.smoke = Some(Smoke::Static);
         let hwnd = app.animals[&id].layer.hwnd;
         assert_eq!(
             unsafe { SendMessageW(hwnd, WM_MOUSEACTIVATE, 0, 0) },
@@ -2012,7 +2028,7 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
         last_pointer_active = pointer_active;
         let moved = now >= next_motion && (pointer_active || now >= next_window);
         if moved {
-            app.motion()?;
+            app.motion(now)?;
             next_motion = now + Duration::from_millis(33);
         }
         app.advance_effect(now);
