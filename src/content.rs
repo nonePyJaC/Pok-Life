@@ -1,0 +1,167 @@
+use serde::Deserialize;
+use std::{collections::BTreeMap, fs, io, path::Path};
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Species {
+    pub name: String,
+    pub source: String,
+    pub sprite: String,
+    pub activity: u8,
+    pub sociability: u8,
+    pub appetite: u8,
+    pub evolution: Option<Evolution>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Evolution {
+    pub into: String,
+    pub experience: u32,
+    pub bond: u8,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Item {
+    pub name: String,
+    pub meal: Option<u8>,
+    pub travel: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Rates {
+    pub satiety: f64,
+    pub sleep: f64,
+    pub idle_energy: f64,
+    pub walk_energy: f64,
+    pub cleanliness: f64,
+    pub mood: f64,
+    pub health: f64,
+    pub bowel: f64,
+    pub social: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pack {
+    version: u32,
+    species: BTreeMap<String, Species>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Content {
+    pub species: BTreeMap<String, Species>,
+    pub items: BTreeMap<String, Item>,
+    pub rates: Rates,
+    pub journal: BTreeMap<String, String>,
+}
+
+impl Default for Content {
+    fn default() -> Self {
+        serde_json::from_str(include_str!("../data/content.json")).expect("valid built-in content")
+    }
+}
+
+impl Content {
+    pub fn with_packs(root: &Path) -> (Self, Vec<String>) {
+        let mut content = Self::default();
+        let mut warnings = Vec::new();
+        let paths = match fs::read_dir(root) {
+            Ok(entries) => entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .collect::<Vec<_>>(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return (content, warnings),
+            Err(e) => return (content, vec![format!("{}: {e}", root.display())]),
+        };
+        let mut paths = paths;
+        paths.sort();
+        for path in paths
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        {
+            let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+                if fs::metadata(&path)?.len() > 128 * 1024 {
+                    return Err("资源包清单超过 128 KiB".into());
+                }
+                let pack: Pack = serde_json::from_slice(&fs::read(&path)?)?;
+                if pack.version != 1 {
+                    return Err(format!("不支持资源包版本 {}", pack.version).into());
+                }
+                if pack.species.is_empty() || content.species.len() + pack.species.len() > 64 {
+                    return Err("物种数量超出范围".into());
+                }
+                for (id, species) in &pack.species {
+                    let valid_id = |s: &str| {
+                        !s.is_empty()
+                            && s.len() <= 32
+                            && s.bytes()
+                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    };
+                    if !valid_id(id)
+                        || !valid_id(&species.sprite)
+                        || content.species.contains_key(id)
+                        || species.name.trim().is_empty()
+                        || species.name.chars().count() > 32
+                        || species.source.trim().is_empty()
+                        || species.activity > 100
+                        || species.sociability > 100
+                        || species.appetite > 100
+                    {
+                        return Err(format!("物种 {id} 有无效字段或重复 ID").into());
+                    }
+                    crate::sprite::AnimationSet::load(&root.join(&species.sprite))?;
+                }
+                for (id, species) in &pack.species {
+                    let mut seen = vec![id];
+                    let mut next = species.evolution.as_ref();
+                    while let Some(rule) = next {
+                        if rule.experience == 0 || rule.bond > 100 || seen.contains(&&rule.into) {
+                            return Err(format!("物种 {id} 的进化条件无效或含循环").into());
+                        }
+                        seen.push(&rule.into);
+                        let target = pack
+                            .species
+                            .get(&rule.into)
+                            .or_else(|| content.species.get(&rule.into))
+                            .ok_or_else(|| format!("找不到进化物种 {}", rule.into))?;
+                        next = target.evolution.as_ref();
+                    }
+                }
+                content.species.extend(pack.species);
+                Ok(())
+            })();
+            if let Err(e) = result {
+                warnings.push(format!("{}: {e}", path.display()));
+            }
+        }
+        (content, warnings)
+    }
+
+    pub fn entry(&self, key: &str, name: &str, place: &str) -> String {
+        let template = self
+            .journal
+            .get(key)
+            .map(String::as_str)
+            .unwrap_or("{name} 在{place}留下了一段回忆。");
+        // Template values are inserted as literals rather than evaluated again.
+        template
+            .split_inclusive('}')
+            .fold(String::new(), |mut output, part| {
+                if let Some((prefix, field)) = part.rsplit_once('{') {
+                    match field {
+                        "name}" => {
+                            output.push_str(prefix);
+                            output.push_str(name);
+                        }
+                        "place}" => {
+                            output.push_str(prefix);
+                            output.push_str(place);
+                        }
+                        _ => output.push_str(part),
+                    }
+                } else {
+                    output.push_str(part);
+                }
+                output
+            })
+    }
+}

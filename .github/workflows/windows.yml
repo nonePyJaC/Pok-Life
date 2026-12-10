@@ -1,0 +1,24 @@
+name: Windows checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt
+      - run: cargo fmt --all -- --check
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Check native layered-window scenarios
+        shell: pwsh
+        run: |
+          $env:POKELIFE_DATA_DIR = Join-Path $env:RUNNER_TEMP 'pokelife-ci'
+          foreach ($case in @('static','walk','sleep','hidden')) {
+            & .\target\release\pokelife-probe.exe --smoke-play $case 3
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

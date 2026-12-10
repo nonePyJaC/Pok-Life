@@ -1,51 +1,45 @@
-# PokéLife 开工包
+# PokéLife
 
-个人 Windows 桌宠的需求拆分、任务表与技术预研工程。先看《PokeLife\_需求拆分与开工方案.md》，按《开发任务清单.csv》里的依赖取任务。首版只有一只伊布，短途旅行排在基础养成之后。
+Windows 10/11 x64 桌宠。可以领养并命名，让宠物在桌面散步、睡觉和旅行，也可以抚摸、投喂、洗澡和清扫。状态、背包、日记和明信片保存在本地。
 
-## 现在能看到什么
+## 开始玩
 
-当前程序显示 3 倍像素大小的伊布，两帧待机约 10 秒后自动退出。本地工程目录已备好个人素材与 Release 程序，可双击 `Preview-Eevee.cmd`。码包中的脚本和清单足以重建该预览。压缩包提供本次构建的程序和源码；新电脑需先准备个人素材，详见下文。
+1. 解压 Windows 版，双击 `Play-PokeLife.cmd`。现有伊布素材放在项目的 `private_assets/eevee/`。这套素材未准备时，可以立刻领养项目自带的露芽。
+2. 输入宠物名并确认领养。右击宠物打开互动菜单，或从任务栏通知区域的 PokéLife 图标打开状态、设置和退出。
+3. 按住左键在宠物身上来回轻扫，用右键菜单的「移动」调整位置。点树果投喂后，可以在吃完前取消。为草地旅行准备一份行囊，宠物会在状态合适时出发，约半小时回家。
 
-## 素材准备
-
-在本目录打开 PowerShell。Python 3 与 Pillow 用于生成本地预览帧。脚本首次访问固定提交的 SpriteCollab 文件，重跑会复用已取得的数据。游戏原型运行时完全离线。。
+个人版伊布素材可以通过现有脚本准备。需要 Python 3 和 Pillow，首次下载固定提交，之后使用本地缓存。来源及署名见项目已有清单。[素材来源](https://github.com/PMDCollab/SpriteCollab/tree/da3105522997824b07237170d98070b537cecede/sprite/0133)
 
 ```powershell
 python -m pip install Pillow
 python tools/prepare_eevee.py
-.\Preview-Eevee.cmd
+.\Play-PokeLife.cmd
 ```
 
-本机已生成的 `private_assets/` 保存原始 XML、6 张动作图及对应偏移图、原始说明和署名。压缩包不含第三方角色图，使用脚本可恢复同一版本。逐动作清单在 `research/eevee-inventory.json`。这批动作的署名为 CHUNSOFT，来源记录的授权字段为 Unspecified。[上游来源](https://github.com/PMDCollab/SpriteCollab/tree/da3105522997824b07237170d98070b537cecede/sprite/0133)
+## 备份和资源包
 
-## 重新构建和采样
+个人资料保存在 `%LOCALAPPDATA%\PokeLife`。如需独立试玩档，可先设置 `POKELIFE_DATA_DIR` 再启动。设置里的「导出备份」会在数据目录写入带时间戳的 JSON。更换或移除程序目录之后，个人资料仍可从数据目录读取。
 
-Windows x64、Rust stable 与 Cargo，本次验证为 GNU 工具链。以下构建目录设置可避免部分 GNU 链接器处理中文目标路径时失败。有本地缓存时可在 Cargo 命令中追加 `--offline`。
+退出 PokéLife 后可以使用下面的命令导出或导入。导入与正常保存走同一套版本校验和备份流程。
+
+```powershell
+.\bin\pokelife.exe --backup .\我的备份.json
+.\bin\pokelife.exe --restore .\我的备份.json
+```
+
+数据包需放到个人数据目录的 `packs`。重新启动后可在领养界面选择已经通过校验的物种。内置露芽的进化与图鉴流程可直接试玩。[数据包格式](docs/资源包.md)
+
+## 构建和验收
+
+在 Windows 打开项目根目录。若路径含中文且所用链接器处理失败，可把构建目录设在临时目录。
 
 ```powershell
 $env:CARGO_TARGET_DIR = Join-Path $env:TEMP 'pokelife-build'
 cargo test --locked
 cargo build --release --locked
-$probe = Join-Path $env:CARGO_TARGET_DIR 'release/pokelife-probe.exe'
-& $probe --preview
-.\tools\measure.ps1 -Exe $probe
+& (Join-Path $env:CARGO_TARGET_DIR 'release/pokelife-probe.exe') --play
 ```
 
-`--preview` 在当前桌面预览，`--static` 在独立测试桌面仅提交一帧，`--isolated` 在独立测试桌面轮播。三种模式都约 10 秒退出。采样脚本按静止、换帧的顺序运行，并覆盖本工程内的 `research/benchmark.json`。文件中的首次数据及测试口径也已写入开工方案。当前工程仅覆盖渲染链路，未连接菜单、照顾、移动和存档。
+原有两帧预研入口仍然可用。运行 `Preview-Eevee.cmd --interact` 可按 90 秒交互模式复核身体点击。直接运行 `pokelife.exe --actions 3` 可以依次查看待机、行走、睡眠、进食和醒来，缩放参数也可用 2 和 4。性能脚本可记录静止、走动、睡眠和隐藏四种场景。[A 线验收记录](research/A线交付与验收.md)
 
-## 第一张开发任务卡
-
-**任务 T01。** 在现有图像加载和分层窗口的基础上实现宠物身体点击反馈，并保持正在使用的其他应用可以正常输入。保留真实 Alpha 透明；用实际下层浏览器按钮验证透明区命中。再测试双屏的负坐标、高 DPI，以及显示后正在编辑的文本框焦点。提供操作步骤、实测结果和仍失败的组合。此卡完成后接 T04/T05，不提前接入旅行。
-
-**当前已知问题。** 焦点、跨进程鼠标穿透、全屏隐藏、双屏和长驻性能仍待真机验收。参考项目 Nekodachi 的源码已查阅，本机依赖源无法获取其 winresource 构建依赖，无对照程序的本机性能数据。本项目原型的 Release 构建与短测独立通过。
-
-## 文件
-
-| 文件                                                   | 用途                                           |
-| ------------------------------------------------------ | ---------------------------------------------- |
-| 开工方案和任务 CSV                                     | 版本边界、需求、接口、验收、排期和偏好草案     |
-| src/main.rs、Cargo.toml、Cargo.lock                    | 独立的 Win32 渲染探针和 3 个帧格式测试         |
-| tools/prepare_eevee.py                                 | 获取已锁定版本的素材，核对数据，生成待机预览帧 |
-| tools/measure.ps1                                      | 顺序采集两个运行场景的资源指标                 |
-| research/eevee-inventory.json、research/benchmark.json | 素材清单和本次采样原始记录                     |
-| bin/pokelife-probe.exe、Preview-Eevee.cmd              | 已编译的 x64 预览程序和启动入口                |
+任务边界与 B 线资料见 [AB 双线任务单](AB双线开发任务.md) 和 [A 线交接样例](docs/examples/A线交接.md)。

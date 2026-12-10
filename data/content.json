@@ -1,0 +1,25 @@
+{
+  "species": {
+    "eevee": {"name":"伊布","source":"SpriteCollab 0133 / CHUNSOFT (local asset pack)","sprite":"eevee","activity":55,"sociability":60,"appetite":50},
+    "sprout": {"name":"露芽","source":"PokéLife original pixel art","sprite":"original_sprout","activity":40,"sociability":70,"appetite":45,"evolution":{"into":"bloom","experience":24,"bond":12}},
+    "bloom": {"name":"晴花","source":"PokéLife original pixel art","sprite":"original_bloom","activity":60,"sociability":65,"appetite":50}
+  },
+  "items": {
+    "kibble": {"name":"基础口粮","meal":19,"travel":false},
+    "berry": {"name":"树果","meal":32,"travel":true},
+    "seed": {"name":"草地种子","meal":null,"travel":false},
+    "pebble": {"name":"圆石纪念品","meal":null,"travel":false}
+  },
+  "rates": {"satiety":6.0,"sleep":72.0,"idle_energy":4.0,"walk_energy":16.0,"cleanliness":5.0,"mood":3.0,"health":4.0,"bowel":2.0,"social":5.0},
+  "journal": {
+    "adopt":"{name} 第一次来到{place}。",
+    "pet":"{name} 停下来，享受了一会儿抚摸。",
+    "feed":"{name} 好好吃了一顿。",
+    "bath":"{name} 抖掉了身上的水珠。",
+    "trip":"{name} 从{place}回来，把路上的见闻带回了家。",
+    "postcard_sunny":"今天去{place}，阳光暖暖的。下次还想来。——{name}",
+    "postcard_rain":"{place} 下了阵雨，我躲在一片大叶子底下。——{name}",
+    "meet":"{name} 在{place}碰见了新朋友。",
+    "evolve":"{name} 在陪伴中成长为了{place}。"
+  }
+}

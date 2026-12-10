@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>PokéLife · A01 点击验证</title>
+<style>
+  body { max-width: 42rem; margin: 2rem auto; padding: 1rem; font: 18px/1.5 system-ui, sans-serif }
+  button, textarea { box-sizing: border-box; width: 100%; font: inherit }
+  button { min-height: 14rem }
+  textarea { display: block; min-height: 5rem }
+</style>
+<h1>桌宠点击验证</h1>
+<p>把伊布放在按钮上。点身体时看伊布和计数，点透明边角时再看计数。</p>
+<button type="button">浏览器收到 <output id="count">0</output> 次点击</button>
+<p><label>焦点验证：输入几个字，点伊布身体，再继续输入。<textarea></textarea></label></p>
+<script>
+  const count = document.querySelector('#count');
+  document.querySelector('button').addEventListener('click', () => {
+    count.textContent = String(Number(count.textContent) + 1);
+  });
+</script>
+</html>

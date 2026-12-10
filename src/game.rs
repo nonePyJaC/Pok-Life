@@ -1,0 +1,654 @@
+#[cfg(any(windows, test))]
+use crate::{content::Content, sprite::Pose};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[cfg(any(windows, test))]
+const OFFLINE_LIMIT: i64 = 8 * 3600;
+#[cfg(any(windows, test))]
+const MEADOW: &str = "家附近的草地";
+const MAX_PETS: usize = 8;
+const MAX_MESS: usize = 5;
+pub(crate) const SAVE_VERSION: u32 = 2;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub(crate) enum Activity {
+    #[default]
+    Idle,
+    Walk,
+    Sleep,
+    Wake,
+}
+
+#[cfg(any(windows, test))]
+impl Activity {
+    pub fn pose(self) -> Pose {
+        match self {
+            Self::Idle => Pose::Idle,
+            Self::Walk => Pose::Walk,
+            Self::Sleep => Pose::Sleep,
+            Self::Wake => Pose::Wake,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "待机",
+            Self::Walk => "散步",
+            Self::Sleep => "睡觉",
+            Self::Wake => "醒来",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Stats {
+    pub satiety: f64,
+    pub energy: f64,
+    pub cleanliness: f64,
+    pub mood: f64,
+    pub health: f64,
+    pub bowel: f64,
+    pub social: f64,
+}
+
+impl Default for Stats {
+    fn default() -> Self {
+        Self {
+            satiety: 64.0,
+            energy: 72.0,
+            cleanliness: 76.0,
+            mood: 74.0,
+            health: 95.0,
+            bowel: 24.0,
+            social: 32.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Pet {
+    pub id: u64,
+    pub name: String,
+    pub species: String,
+    pub active: u8,
+    pub social: u8,
+    pub appetite: u8,
+    pub bond: u8,
+    pub emotion: f64,
+    pub stats: Stats,
+    pub activity: Activity,
+    pub until: i64,
+    pub last_pet: i64,
+    pub experience: u32,
+    pub response: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Entry {
+    pub pet: u64,
+    pub at: i64,
+    pub kind: String,
+    pub place: String,
+    pub text: String,
+    pub count: u32,
+    pub important: bool,
+    pub postcard: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Trip {
+    pub id: u64,
+    #[serde(default = "default_destination")]
+    pub destination: String,
+    pub party: Vec<u64>,
+    pub departed: i64,
+    pub returns: i64,
+    pub seed: u64,
+    pub rainy: bool,
+    pub observed: bool,
+}
+
+fn default_destination() -> String {
+    "meadow".into()
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub(crate) struct Dex {
+    pub first_seen: i64,
+    pub adopted: bool,
+    pub evolved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct World {
+    pub schema_version: u32,
+    pub pets: Vec<Pet>,
+    pub cursor: i64,
+    pub serial: u64,
+    pub inventory: BTreeMap<String, u32>,
+    pub mess: Vec<u64>,
+    pub environmental_cleanliness: u8,
+    pub packed: Option<String>,
+    pub trip: Option<Trip>,
+    pub next_trip: i64,
+    pub diary: Vec<Entry>,
+    pub dex: BTreeMap<String, Dex>,
+    pub relationships: BTreeMap<String, u8>,
+    pub display_case: Option<String>,
+}
+
+#[derive(Debug, Copy, Clone)]
+#[cfg(any(windows, test))]
+pub(crate) enum Care {
+    Pet,
+    FeedBerry,
+    FeedKibble,
+    Bath,
+    Sleep,
+    Toy,
+}
+
+impl World {
+    pub fn new(now: i64) -> Self {
+        Self {
+            schema_version: SAVE_VERSION,
+            pets: Vec::new(),
+            cursor: now,
+            serial: 0,
+            inventory: BTreeMap::new(),
+            mess: Vec::new(),
+            environmental_cleanliness: 100,
+            packed: None,
+            trip: None,
+            next_trip: now,
+            diary: Vec::new(),
+            dex: BTreeMap::new(),
+            relationships: BTreeMap::new(),
+            display_case: None,
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl World {
+    pub fn pet(&self, id: u64) -> Result<&Pet, String> {
+        self.pets
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| "找不到这只宠物。".into())
+    }
+
+    fn id(&mut self) -> u64 {
+        self.serial += 1;
+        self.serial
+    }
+
+    pub fn adopt(&mut self, name: &str, species: &str, content: &Content) -> Result<u64, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 24 || name.chars().any(char::is_control) {
+            return Err("请输入 1–24 个字符作为名字。".into());
+        }
+        if self.pets.len() >= MAX_PETS {
+            return Err("家里已经有 8 只宠物。".into());
+        }
+        let species_data = content.species.get(species).ok_or("找不到物种配置。")?;
+        if self.pets.is_empty() {
+            self.inventory.insert("berry".into(), 3);
+        }
+        let id = self.id();
+        let seed = mix(id ^ self.cursor as u64);
+        let trait_at = |base, offset| {
+            (i16::from(base) + ((seed >> offset) % 31u64) as i16 - 15).clamp(0, 100) as u8
+        };
+        let pet = Pet {
+            id,
+            name: name.into(),
+            species: species.into(),
+            stats: Stats::default(),
+            active: trait_at(species_data.activity, 0),
+            social: trait_at(species_data.sociability, 12),
+            appetite: trait_at(species_data.appetite, 24),
+            bond: 0,
+            emotion: 0.0,
+            experience: 0,
+            activity: Activity::Idle,
+            until: self.cursor + 2,
+            last_pet: 0,
+            response: "第一次见面。".into(),
+        };
+        self.pets.push(pet);
+        self.dex
+            .entry(species.into())
+            .or_insert(Dex {
+                first_seen: self.cursor,
+                ..Dex::default()
+            })
+            .adopted = true;
+        self.record(content, id, "adopt", "桌面", true, None, self.cursor);
+        Ok(id)
+    }
+
+    pub fn away(&self, id: u64) -> bool {
+        self.trip.as_ref().is_some_and(|t| t.party.contains(&id))
+    }
+
+    pub fn arrival(&self, id: u64, action: Care, content: &Content) -> Result<(), String> {
+        let pet = self.pet(id)?;
+        if self.away(id) {
+            return Err("宠物还在旅行。".into());
+        }
+        if pet.activity == Activity::Sleep && !matches!(action, Care::Sleep) {
+            return Err("睡着了，醒来再试。".into());
+        }
+        match action {
+            Care::FeedBerry | Care::FeedKibble => {
+                let key = if matches!(action, Care::FeedBerry) {
+                    "berry"
+                } else {
+                    "kibble"
+                };
+                if pet.stats.satiety >= 82.0 + f64::from(pet.appetite) / 12.0 {
+                    return Err("已经吃饱了。".into());
+                }
+                if content.items.get(key).and_then(|item| item.meal).is_none()
+                    || (key != "kibble" && self.quantity(key) == 0)
+                {
+                    return Err("没有这份食物。".into());
+                }
+            }
+            Care::Bath if pet.stats.cleanliness >= 91.0 && pet.social < 65 => {
+                return Err("身上还干净，暂时不想洗澡。".into())
+            }
+            Care::Toy if pet.stats.energy < 15.0 => return Err("太累了，想先休息。".into()),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub fn care(&mut self, id: u64, action: Care, content: &Content) -> Result<(), String> {
+        self.arrival(id, action, content)?;
+        let index = self.pets.iter().position(|p| p.id == id).unwrap();
+        let now = self.cursor;
+        let pet = &mut self.pets[index];
+        let kind;
+        match action {
+            Care::Pet => {
+                if now - pet.last_pet < 2 {
+                    return Err("让它歇一会儿。".into());
+                }
+                let gain = if now - pet.last_pet < 22 { 1 } else { 4 };
+                pet.last_pet = now;
+                pet.bond = pet.bond.saturating_add(gain).min(100);
+                pet.emotion = (pet.emotion + f64::from(gain) * 3.0).min(100.0);
+                pet.stats.mood = (pet.stats.mood + f64::from(gain)).min(100.0);
+                pet.stats.social = (pet.stats.social - f64::from(gain) * 3.0).max(0.0);
+                pet.response = if pet.social < 42 {
+                    "有点害羞，耳朵动了动。"
+                } else {
+                    "眯起眼睛，觉得很舒服。"
+                }
+                .into();
+                kind = "pet";
+            }
+            Care::FeedBerry | Care::FeedKibble => {
+                let item = if matches!(action, Care::FeedBerry) {
+                    "berry"
+                } else {
+                    "kibble"
+                };
+                if item != "kibble" {
+                    *self.inventory.entry(item.into()).or_default() -= 1;
+                }
+                pet.stats.satiety =
+                    (pet.stats.satiety + f64::from(content.items[item].meal.unwrap())).min(100.0);
+                pet.stats.bowel = (pet.stats.bowel
+                    + f64::from(content.items[item].meal.unwrap()) * 0.7)
+                    .min(100.0);
+                pet.response = format!("吃完了一份{}。", content.items[item].name);
+                kind = "feed";
+            }
+            Care::Bath => {
+                pet.stats.cleanliness = (pet.stats.cleanliness + 37.0).min(100.0);
+                pet.emotion =
+                    (pet.emotion + if pet.social >= 50 { 8.0 } else { -3.0 }).clamp(-100.0, 100.0);
+                pet.response = if pet.social >= 50 {
+                    "洗好啦，抖了抖水珠。"
+                } else {
+                    "洗好啦，想自己待一会儿。"
+                }
+                .into();
+                kind = "bath";
+            }
+            Care::Sleep => {
+                pet.activity = Activity::Sleep;
+                pet.until = now + 30;
+                pet.response = "在床上睡下了。".into();
+                return Ok(());
+            }
+            Care::Toy => {
+                pet.stats.energy = (pet.stats.energy - 8.0).max(0.0);
+                pet.stats.mood = (pet.stats.mood + 12.0).min(100.0);
+                pet.stats.social = (pet.stats.social - 10.0).max(0.0);
+                pet.response = "玩了一会儿玩具。".into();
+                kind = "pet";
+            }
+        }
+        pet.experience = pet.experience.saturating_add(3);
+        self.record(content, id, kind, "家", false, None, now);
+        self.evolve(id, content);
+        Ok(())
+    }
+
+    fn evolve(&mut self, id: u64, content: &Content) {
+        let pet = self.pets.iter_mut().find(|p| p.id == id).unwrap();
+        if let Some(rule) = content
+            .species
+            .get(&pet.species)
+            .and_then(|s| s.evolution.as_ref())
+        {
+            if pet.experience >= rule.experience && pet.bond >= rule.bond {
+                pet.species.clone_from(&rule.into);
+                let target = &content.species[&rule.into].name;
+                pet.response = format!("成长为了{target}！");
+                let dex = self.dex.entry(rule.into.clone()).or_insert(Dex {
+                    first_seen: self.cursor,
+                    ..Dex::default()
+                });
+                dex.evolved = true;
+                self.record(content, id, "evolve", target, true, None, self.cursor);
+            }
+        }
+    }
+
+    pub fn quantity(&self, key: &str) -> u32 {
+        self.inventory.get(key).copied().unwrap_or(0)
+    }
+
+    pub fn toggle_pack(&mut self, content: &Content) -> Result<String, String> {
+        if self.trip.is_some() {
+            return Err("旅行归来后才能整理下一份行囊。".into());
+        }
+        if let Some(key) = self.packed.take() {
+            *self.inventory.entry(key).or_default() += 1;
+            return Ok("行囊已撤回，食物已放回背包。".into());
+        }
+        let key = content
+            .items
+            .iter()
+            .find_map(|(key, item)| (item.travel && self.quantity(key) > 0).then_some(key))
+            .ok_or("背包里没有可装入行囊的食物。")?;
+        *self.inventory.entry(key.clone()).or_default() -= 1;
+        self.packed = Some(key.clone());
+        Ok("行囊已备好，宠物会在体力和心情合适时出发。".into())
+    }
+
+    pub fn clear_mess(&mut self, id: u64) -> bool {
+        let old = self.mess.len();
+        self.mess.retain(|item| *item != id);
+        if self.mess.len() != old {
+            self.environmental_cleanliness = (100 - self.mess.len() * 12) as u8;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn advance(
+        &mut self,
+        to: i64,
+        content: &Content,
+        weather: bool,
+        offline: bool,
+        travel_secs: i64,
+        busy: Option<u64>,
+    ) -> bool {
+        if to <= self.cursor {
+            return false;
+        }
+        let was = self.cursor;
+        let elapsed = (to - was).min(OFFLINE_LIMIT);
+        self.cursor = to;
+        let mut critical = self.settle_trip(to, content);
+        let rates = &content.rates;
+        let mut deposits = 0;
+        let mut meetings = Vec::new();
+        for pet in &mut self.pets {
+            // Travel time counts as light activity and regular needs continue.
+            let hours = elapsed as f64 / 3600.0;
+            let stats = &mut pet.stats;
+            stats.satiety = (stats.satiety - rates.satiety * hours).clamp(8.0, 100.0);
+            let awake_rate = if pet.activity == Activity::Walk {
+                rates.walk_energy
+            } else {
+                rates.idle_energy
+            };
+            let hours_to_recover = ((84.0 - stats.energy) / rates.sleep).max(0.0);
+            let recovered_during_sleep =
+                pet.activity == Activity::Sleep && hours >= hours_to_recover;
+            let sleep_hours = if pet.activity == Activity::Sleep && offline {
+                hours.min(hours_to_recover)
+            } else if pet.activity == Activity::Sleep {
+                hours
+            } else {
+                0.0
+            };
+            stats.energy = (stats.energy + rates.sleep * sleep_hours
+                - awake_rate * (hours - sleep_hours))
+                .clamp(5.0, 100.0);
+            stats.cleanliness = (stats.cleanliness - rates.cleanliness * hours).clamp(8.0, 100.0);
+            stats.mood = (stats.mood
+                - (rates.mood + f64::from(100 - self.environmental_cleanliness) / 50.0) * hours)
+                .clamp(10.0, 100.0);
+            let healthy = stats.satiety > 25.0 && stats.cleanliness > 30.0;
+            stats.health = (stats.health
+                + if healthy { rates.health } else { -rates.health } * hours)
+                .clamp(25.0, 100.0);
+            stats.bowel = (stats.bowel + rates.bowel * hours).min(100.0);
+            stats.social = (stats.social + rates.social * hours).min(100.0);
+            pet.emotion *= 0.5_f64.powf(elapsed as f64 / 900.0);
+            let away = self
+                .trip
+                .as_ref()
+                .is_some_and(|t| t.party.contains(&pet.id));
+            if stats.bowel >= 73.0 && !away {
+                stats.bowel -= 53.0;
+                deposits += 1;
+                pet.response = "留下了一点需要清扫的东西。".into();
+            }
+            if to < pet.until || away || busy == Some(pet.id) {
+                continue;
+            }
+            if pet.activity == Activity::Sleep {
+                if recovered_during_sleep || (stats.energy > 20.0 && stats.satiety < 13.0) {
+                    pet.activity = Activity::Wake;
+                    pet.response = "伸了个懒腰，醒来了。".into();
+                    pet.until = to + 1;
+                } else {
+                    pet.until = to + 15;
+                }
+            } else if stats.energy <= 31.0 || (stats.energy < 58.0 && stats.satiety > 40.0) {
+                pet.activity = Activity::Sleep;
+                pet.until = to + 30;
+                pet.response = "觉得困了，睡一会儿。".into();
+            } else {
+                let roll = (mix(pet.id ^ to as u64) % 100) as f64;
+                let walk_score = (f64::from(pet.active) + pet.emotion * 0.25 + stats.social * 0.12)
+                    .clamp(12.0, 92.0);
+                pet.activity = if roll < walk_score {
+                    Activity::Walk
+                } else {
+                    Activity::Idle
+                };
+                pet.until = to
+                    + if pet.activity == Activity::Walk {
+                        4 + (roll as i64 % 8)
+                    } else {
+                        5 + (roll as i64 % 9)
+                    };
+                if stats.satiety < 25.0 + f64::from(pet.appetite) / 10.0 {
+                    pet.response = "饿了，正在留意哪里有食物。".into();
+                }
+                if !offline && pet.activity == Activity::Walk {
+                    meetings.push(pet.id);
+                }
+            }
+        }
+        for _ in 0..deposits.min(MAX_MESS - self.mess.len()) {
+            let id = self.id();
+            self.mess.push(id);
+            critical = true;
+        }
+        self.environmental_cleanliness = (100 - self.mess.len() * 12) as u8;
+        if let [a, b, ..] = meetings.as_slice() {
+            let key = format!("{}:{}", a.min(b), a.max(b));
+            let affinity = self.relationships.entry(key).or_default();
+            if *affinity == 0 {
+                *affinity = 1;
+                for id in [*a, *b] {
+                    self.record(content, id, "meet", "桌面", true, None, to);
+                }
+                critical = true;
+            }
+        }
+        if !offline && self.trip.is_none() && self.packed.is_some() && to >= self.next_trip {
+            let party = self
+                .pets
+                .iter()
+                .filter(|p| {
+                    Some(p.id) != busy
+                        && p.activity != Activity::Sleep
+                        && p.stats.energy >= 57.0
+                        && p.stats.health >= 65.0
+                        && p.stats.satiety >= 42.0
+                        && mix(to as u64 ^ p.id) % 100 < u64::from(p.active) + 8
+                })
+                .take(2)
+                .map(|p| p.id)
+                .collect::<Vec<_>>();
+            if !party.is_empty() {
+                let id = self.id();
+                let seed = mix(id ^ to as u64);
+                self.trip = Some(Trip {
+                    id,
+                    destination: default_destination(),
+                    party,
+                    departed: to,
+                    returns: to + travel_secs,
+                    seed,
+                    rainy: weather && rain_event(seed),
+                    observed: false,
+                });
+                self.packed = None;
+                critical = true;
+            }
+        }
+        critical
+    }
+
+    fn settle_trip(&mut self, now: i64, content: &Content) -> bool {
+        let Some(trip) = self.trip.as_mut() else {
+            return false;
+        };
+        if now < trip.returns {
+            let seen = now >= (trip.departed + trip.returns) / 2 && !trip.observed;
+            trip.observed |= seen;
+            return seen;
+        }
+        let trip = self.trip.take().unwrap();
+        self.dex.entry("sprout".into()).or_insert(Dex {
+            first_seen: trip.returns,
+            ..Dex::default()
+        });
+        let souvenir = trip.rainy || trip.seed.is_multiple_of(3);
+        let reward = if souvenir { "pebble" } else { "seed" };
+        *self.inventory.entry(reward.into()).or_default() += 1;
+        *self.inventory.entry("berry".into()).or_default() += 1;
+        for id in &trip.party {
+            let Ok(pet) = self.pet(*id) else { continue };
+            let key = if trip.rainy {
+                "postcard_rain"
+            } else {
+                "postcard_sunny"
+            };
+            let mut text = content.entry(key, &pet.name, MEADOW);
+            if trip.party.len() > 1 {
+                text.push_str(" 今天有朋友同行。");
+            }
+            self.record(content, *id, "trip", MEADOW, true, Some(text), trip.returns);
+            let pet = self.pets.iter_mut().find(|p| p.id == *id).unwrap();
+            pet.stats.energy = (pet.stats.energy - 12.0).max(5.0);
+            pet.experience = pet.experience.saturating_add(12);
+            pet.response = format!("带着{}从草地回来了。", content.items[reward].name);
+            self.evolve(*id, content);
+        }
+        if let [a, b] = trip.party.as_slice() {
+            let bond = self
+                .relationships
+                .entry(format!("{}:{}", a.min(b), a.max(b)))
+                .or_default();
+            *bond = bond.saturating_add(4).min(100);
+        }
+        self.next_trip = trip.returns + 30 * 60;
+        true
+    }
+
+    fn record(
+        &mut self,
+        content: &Content,
+        id: u64,
+        kind: &str,
+        place: &str,
+        important: bool,
+        postcard: Option<String>,
+        at: i64,
+    ) {
+        if !important {
+            if let Some(e) = self.diary.iter_mut().rev().find(|e| {
+                !e.important
+                    && e.pet == id
+                    && e.kind == kind
+                    && at.div_euclid(86400) == e.at.div_euclid(86400)
+            }) {
+                e.count = e.count.saturating_add(1);
+                return;
+            }
+        }
+        let name = &self.pet(id).expect("entry belongs to an existing pet").name;
+        self.diary.push(Entry {
+            pet: id,
+            at,
+            kind: kind.into(),
+            place: place.into(),
+            text: content.entry(kind, name, place),
+            count: 1,
+            important,
+            postcard,
+        });
+        if self.diary.iter().filter(|e| !e.important).count() > 100 {
+            if let Some(index) = self.diary.iter().position(|e| !e.important) {
+                self.diary.remove(index);
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn rain_event(seed: u64) -> bool {
+    seed % 100 < 35
+}
+
+#[cfg(any(windows, test))]
+fn mix(mut n: u64) -> u64 {
+    n ^= n >> 30;
+    n = n.wrapping_mul(0xbf58476d1ce4e5b9);
+    n ^= n >> 27;
+    n = n.wrapping_mul(0x94d049bb133111eb);
+    n ^ (n >> 31)
+}
+
+pub(crate) fn valid_pet_limit() -> usize {
+    MAX_PETS
+}
+pub(crate) fn valid_mess_limit() -> usize {
+    MAX_MESS
+}

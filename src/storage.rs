@@ -1,0 +1,372 @@
+use crate::game::{valid_mess_limit, valid_pet_limit, World, SAVE_VERSION};
+#[cfg(any(windows, test))]
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const MAX_SAVE: u64 = 16 * 1024 * 1024;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+#[cfg(any(windows, test))]
+pub(crate) struct Settings {
+    pub scale: i32,
+    pub range: i32,
+    pub hide_fullscreen: bool,
+    pub hidden: bool,
+    pub focus: bool,
+    pub silent: bool,
+    pub weather: bool,
+    pub paused: bool,
+    pub hidden_apps: Vec<String>,
+    pub visible_pets: usize,
+    pub position: Option<(i32, i32)>,
+}
+
+#[cfg(any(windows, test))]
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            scale: 3,
+            range: 300,
+            hide_fullscreen: true,
+            hidden: false,
+            focus: false,
+            silent: true,
+            weather: false,
+            paused: false,
+            hidden_apps: Vec::new(),
+            visible_pets: 2,
+            position: None,
+        }
+    }
+}
+
+pub(crate) fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+pub(crate) struct Store {
+    pub root: PathBuf,
+    _lock: File,
+}
+
+impl Store {
+    pub fn open(root: &Path) -> io::Result<Self> {
+        fs::create_dir_all(root)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join("writer.lock"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self {
+                root: root.to_owned(),
+                _lock: file,
+            }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "PokéLife is already running",
+            )),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
+
+    pub fn load(&self) -> io::Result<(World, bool)> {
+        match read_world(&self.root.join("save.json")) {
+            Ok(world) => return Ok((world, false)),
+            Err(e) if !recoverable(&e) => return Err(e),
+            Err(primary) => match read_world(&self.root.join("save.backup.json")) {
+                Ok(world) => {
+                    // Keep the damaged original for diagnosis before making the backup live.
+                    if primary.kind() != io::ErrorKind::NotFound {
+                        let damaged = self.root.join(format!("save.damaged-{}.json", now()));
+                        if !damaged.exists() {
+                            fs::copy(self.root.join("save.json"), damaged)?;
+                        }
+                    }
+                    atomic(&self.root.join("save.json"), &encode(&world)?)?;
+                    Ok((world, true))
+                }
+                Err(e)
+                    if e.kind() == io::ErrorKind::NotFound
+                        && primary.kind() == io::ErrorKind::NotFound =>
+                {
+                    Ok((World::new(now()), false))
+                }
+                Err(e) if !recoverable(&e) => Err(e),
+                Err(_) => Err(invalid(
+                    "主档和备份都无法读取，文件已保留。可用 --restore 导入有效的备份。",
+                )),
+            },
+        }
+    }
+
+    pub fn save(&self, world: &World) -> io::Result<()> {
+        let bytes = encode(world)?;
+        let path = self.root.join("save.json");
+        match read_world(&path) {
+            Ok(old) => atomic(&self.root.join("save.backup.json"), &encode(&old)?)?,
+            Err(e) if recoverable(&e) => {}
+            Err(e) => return Err(e),
+        }
+        atomic(&path, &bytes)
+    }
+
+    pub fn export(&self, to: &Path, world: &World) -> io::Result<()> {
+        write_snapshot(to, &encode(world)?, false)
+    }
+
+    pub fn restore(&self, from: &Path) -> io::Result<World> {
+        let world = read_world(from)?;
+        self.save(&world)?;
+        Ok(world)
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn settings(&self) -> io::Result<Settings> {
+        let path = self.root.join("settings.json");
+        let mut settings: Settings = match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(invalid)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
+            Err(e) => return Err(e),
+        };
+        settings.scale = settings.scale.clamp(2, 4);
+        settings.range = settings.range.clamp(80, 1500);
+        settings.visible_pets = settings.visible_pets.min(valid_pet_limit());
+        settings.position = settings
+            .position
+            .filter(|(x, y)| x.unsigned_abs() <= 1_000_000 && y.unsigned_abs() <= 1_000_000);
+        Ok(settings)
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
+        atomic(
+            &self.root.join("settings.json"),
+            &serde_json::to_vec_pretty(settings).map_err(invalid)?,
+        )
+    }
+}
+
+fn recoverable(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+    )
+}
+
+fn invalid(reason: impl ToString) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason.to_string())
+}
+
+fn encode(world: &World) -> io::Result<Vec<u8>> {
+    validate(world)?;
+    let bytes = serde_json::to_vec_pretty(world).map_err(invalid)?;
+    if bytes.len() as u64 > MAX_SAVE {
+        return Err(invalid("存档超过 16 MiB"));
+    }
+    Ok(bytes)
+}
+
+fn read_world(path: &Path) -> io::Result<World> {
+    if fs::metadata(path)?.len() > MAX_SAVE {
+        return Err(invalid("存档超过 16 MiB"));
+    }
+    decode(&fs::read(path)?)
+}
+
+fn decode(bytes: &[u8]) -> io::Result<World> {
+    let mut value: serde_json::Value = serde_json::from_slice(bytes).map_err(invalid)?;
+    let ver = value
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| invalid("存档缺少版本号"))?;
+    if ver > u64::from(SAVE_VERSION) || ver == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("不支持的存档版本 {ver}"),
+        ));
+    }
+    if ver == 1 {
+        let root = value
+            .as_object_mut()
+            .ok_or_else(|| invalid("无效的存档对象"))?;
+        for (field, default) in [
+            ("relationships", serde_json::json!({})),
+            ("display_case", serde_json::Value::Null),
+        ] {
+            root.entry(field).or_insert(default);
+        }
+        root.insert("schema_version".into(), serde_json::json!(SAVE_VERSION));
+    }
+    let world = serde_json::from_value(value).map_err(invalid)?;
+    validate(&world)?;
+    Ok(world)
+}
+
+fn validate(w: &World) -> io::Result<()> {
+    let ids = w.pets.iter().map(|p| p.id).collect::<BTreeSet<_>>();
+    let mess = w.mess.iter().copied().collect::<BTreeSet<_>>();
+    let time = |t: i64| (0..=253_402_300_799).contains(&t);
+    if w.schema_version != SAVE_VERSION
+        || !time(w.cursor)
+        || !time(w.next_trip)
+        || w.pets.len() > valid_pet_limit()
+        || w.mess.len() > valid_mess_limit()
+        || ids.len() != w.pets.len()
+        || mess.len() != w.mess.len()
+        || !ids.is_disjoint(&mess)
+        || w.serial > u64::MAX - u32::MAX as u64
+        || w.environmental_cleanliness > 100
+        || ids
+            .iter()
+            .chain(mess.iter())
+            .any(|id| *id == 0 || *id > w.serial)
+        || w.inventory.values().any(|n| *n > 1_000_000)
+    {
+        return Err(invalid("存档中的时间、编号或数量不合法"));
+    }
+    if w.pets.iter().any(|p| {
+        let s = &p.stats;
+        [
+            s.satiety,
+            s.energy,
+            s.cleanliness,
+            s.mood,
+            s.health,
+            s.bowel,
+            s.social,
+        ]
+        .iter()
+        .any(|n| !(0.0..=100.0).contains(n))
+            || !(-100.0..=100.0).contains(&p.emotion)
+            || [p.active, p.social, p.appetite, p.bond]
+                .iter()
+                .any(|n| *n > 100)
+            || p.name.trim().is_empty()
+            || p.name.chars().count() > 24
+            || p.name.chars().any(char::is_control)
+            || !time(p.until)
+            || !time(p.last_pet)
+    }) {
+        return Err(invalid("存档中的宠物资料不合法"));
+    }
+    if w.diary
+        .iter()
+        .any(|entry| !time(entry.at) || entry.count == 0 || !ids.contains(&entry.pet))
+        || w.dex.values().any(|entry| !time(entry.first_seen))
+    {
+        return Err(invalid("存档中的日记或图鉴不合法"));
+    }
+    if let Some(t) = &w.trip {
+        let party = t.party.iter().copied().collect::<BTreeSet<_>>();
+        if t.id == 0
+            || t.destination != "meadow"
+            || t.id > w.serial
+            || party.is_empty()
+            || party.len() > 2
+            || party.len() < t.party.len()
+            || !party.is_subset(&ids)
+            || !time(t.departed)
+            || !time(t.returns)
+            || t.returns <= t.departed
+        {
+            return Err(invalid("无效的旅行记录"));
+        }
+    }
+    Ok(())
+}
+
+fn atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_snapshot(path, bytes, true)
+}
+
+fn write_snapshot(path: &Path, bytes: &[u8], overwrite: bool) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().ok_or_else(|| invalid("缺少文件名"))?;
+    let (temp, mut output) = loop {
+        let temp = parent.join(format!(
+            ".{}.{}.{}.tmp",
+            name.to_string_lossy(),
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(output) => break (temp, output),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let result = (|| {
+        output.write_all(bytes)?;
+        output.sync_all()?;
+        drop(output);
+        install(&temp, path, overwrite)?;
+        #[cfg(unix)]
+        {
+            let _ = File::open(parent).and_then(|dir| dir.sync_all());
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+#[cfg(not(windows))]
+fn install(from: &Path, to: &Path, overwrite: bool) -> io::Result<()> {
+    if overwrite {
+        fs::rename(from, to)
+    } else {
+        fs::hard_link(from, to)?;
+        let _ = fs::remove_file(from);
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn install(from: &Path, to: &Path, overwrite: bool) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+    let wide = |p: &Path| {
+        p.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    if unsafe {
+        MoveFileExW(
+            wide(from).as_ptr(),
+            wide(to).as_ptr(),
+            MOVEFILE_WRITE_THROUGH
+                | if overwrite {
+                    MOVEFILE_REPLACE_EXISTING
+                } else {
+                    0
+                },
+        )
+    } == 0
+    {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
