@@ -1,6 +1,6 @@
 # PokéLife 开工包
 
-个人 Windows 桌宠的需求拆分、任务表与技术预研工程。先看《PokeLife_需求拆分与开工方案.md》，按《开发任务清单.csv》里的依赖取任务。首版只有一只伊布，短途旅行排在基础养成之后。
+个人 Windows 桌宠的需求拆分、任务表与技术预研工程。先看《PokeLife\_需求拆分与开工方案.md》，按《开发任务清单.csv》里的依赖取任务。首版只有一只伊布，短途旅行排在基础养成之后。
 
 ## 现在能看到什么
 
@@ -8,7 +8,7 @@
 
 ## 素材准备
 
-在本目录打开 PowerShell。Python 3 与 Pillow 用于生成本地预览帧。脚本首次访问固定提交的 SpriteCollab 文件，重跑会复用已取得的数据。游戏原型运行时完全离线。
+在本目录打开 PowerShell。Python 3 与 Pillow 用于生成本地预览帧。脚本首次访问固定提交的 SpriteCollab 文件，重跑会复用已取得的数据。游戏原型运行时完全离线。。
 
 ```powershell
 python -m pip install Pillow
@@ -41,11 +41,11 @@ $probe = Join-Path $env:CARGO_TARGET_DIR 'release/pokelife-probe.exe'
 
 ## 文件
 
-| 文件 | 用途 |
-|---|---|
-| 开工方案和任务 CSV | 版本边界、需求、接口、验收、排期和偏好草案 |
-| src/main.rs、Cargo.toml、Cargo.lock | 独立的 Win32 渲染探针和 3 个帧格式测试 |
-| tools/prepare_eevee.py | 获取已锁定版本的素材，核对数据，生成待机预览帧 |
-| tools/measure.ps1 | 顺序采集两个运行场景的资源指标 |
-| research/eevee-inventory.json、research/benchmark.json | 素材清单和本次采样原始记录 |
-| bin/pokelife-probe.exe、Preview-Eevee.cmd | 已编译的 x64 预览程序和启动入口 |
+| 文件                                                   | 用途                                           |
+| ------------------------------------------------------ | ---------------------------------------------- |
+| 开工方案和任务 CSV                                     | 版本边界、需求、接口、验收、排期和偏好草案     |
+| src/main.rs、Cargo.toml、Cargo.lock                    | 独立的 Win32 渲染探针和 3 个帧格式测试         |
+| tools/prepare_eevee.py                                 | 获取已锁定版本的素材，核对数据，生成待机预览帧 |
+| tools/measure.ps1                                      | 顺序采集两个运行场景的资源指标                 |
+| research/eevee-inventory.json、research/benchmark.json | 素材清单和本次采样原始记录                     |
+| bin/pokelife-probe.exe、Preview-Eevee.cmd              | 已编译的 x64 预览程序和启动入口                |
