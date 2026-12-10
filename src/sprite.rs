@@ -1,3 +1,6 @@
+#[cfg(any(windows, test))]
+pub(crate) mod bath;
+
 use std::{collections::BTreeMap, fs, io, path::Path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

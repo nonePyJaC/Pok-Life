@@ -2,7 +2,7 @@ use crate::{
     desktop::{checked, pump, Layer, TestDesktop},
     game::{Activity, Care, World},
     session::{Session, DITTO, EEVEE},
-    sprite::{AnimationSet, Pose},
+    sprite::{bath, AnimationSet, Pose},
     storage::{self, Store},
 };
 use std::{
@@ -1243,7 +1243,7 @@ impl App {
             Care::Bath => {
                 self.effect = Some(Effect::Bath {
                     id,
-                    done: now + Duration::from_secs(2),
+                    done: now + bath::DURATION,
                 });
                 self.session.notice = "泡沫打好了，正在洗澡。".into();
             }
@@ -1528,11 +1528,12 @@ impl App {
             } else {
                 settings.scale
             };
-            let lit = if matches!(effect, Some(Effect::Bath { .. })) {
-                2
-            } else {
-                u8::from(now < animal.feedback)
+            let bath_tick = match effect {
+                Some(Effect::Bath { done, .. }) => Some(bath::tick(done.saturating_duration_since(now))),
+                _ => None,
             };
+            let lit = bath_tick.map_or(u8::from(now < animal.feedback), |tick| 2 + tick);
+            let direction = if bath_tick.is_some() { 0 } else { animal.direction };
             let appearance_changed = animal.appearance != appearance;
             let change = animal.pose != pose
                 || appearance_changed
@@ -1555,18 +1556,18 @@ impl App {
                 } else if frame_due {
                     animal.frame = (animal.frame + 1) % count;
                 }
-                let frame = assets.frame(pose, animal.direction, animal.frame);
-                let mut pixels = frame.draw(scale, lit == 1);
-                if lit == 2 {
-                    foam(&mut pixels, frame.width * scale, scale);
-                }
-                let width = frame.width * scale;
-                let height = frame.height * scale;
+                let frame = assets.frame(pose, direction, animal.frame);
                 let point = frame.position(animal.foot, scale, work);
-                animal.layer.submit(width, height, &pixels, Some(point))?;
+                let bathing = bath_tick.map(|tick| bath::render(frame, tick));
+                let point = bath::window_origin(point, scale, bathing.is_some());
+                let drawn = bathing.as_ref().unwrap_or(frame);
+                let pixels = drawn.draw(scale, lit == 1);
+                animal.layer.submit(drawn.width * scale, drawn.height * scale, &pixels, Some(point))?;
                 self.draws += 1;
                 animal.top_left = point;
-                animal.next_frame = now + Duration::from_millis(u64::from(frame.millis));
+                if frame_due || animal.pose != pose || appearance_changed || !animal.visible {
+                    animal.next_frame = now + Duration::from_millis(u64::from(frame.millis));
+                }
                 animal.pose = pose;
                 animal.size = scale;
                 if appearance_changed {
@@ -1574,8 +1575,9 @@ impl App {
                 }
                 animal.painted_feedback = lit;
             } else {
-                let frame = assets.frame(pose, animal.direction, animal.frame);
+                let frame = assets.frame(pose, direction, animal.frame);
                 let point = frame.position(animal.foot, scale, work);
+                let point = bath::window_origin(point, scale, bath_tick.is_some());
                 if point != animal.top_left {
                     animal.layer.relocate(point.0, point.1)?;
                     animal.top_left = point;
@@ -1763,6 +1765,17 @@ mod tests {
         *arrived = Some(now);
         app.advance_effect(now + Duration::from_secs(2));
         assert_eq!(app.session.world.quantity("berry"), 2);
+        let cleanliness = app.session.world.pet(id).unwrap().stats.cleanliness;
+        app.command(BATH)?;
+        let start = Instant::now();
+        app.sync_animals(start)?;
+        let first = app.animals[&id].painted_feedback;
+        app.sync_animals(start + Duration::from_millis(500))?;
+        assert!(app.animals[&id].painted_feedback > first);
+        app.command(CANCEL)?;
+        app.sync_animals(Instant::now())?;
+        assert!(app.animals[&id].painted_feedback < 2);
+        assert_eq!(app.session.world.pet(id).unwrap().stats.cleanliness, cleanliness);
         app.command(BATH)?;
         app.advance_effect(Instant::now() + Duration::from_secs(3));
         assert!(app.session.world.pet(id).unwrap().stats.cleanliness > 90.0);
@@ -1897,19 +1910,6 @@ fn date_utc(timestamp: i64) -> String {
         format!("{:04}-{:02}-{:02} UTC", date.wYear, date.wMonth, date.wDay)
     } else {
         timestamp.to_string()
-    }
-}
-
-fn foam(pixels: &mut [u8], width: i32, scale: i32) {
-    for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
-        let x = i as i32 % width / scale;
-        let y = i as i32 / width / scale;
-        if pixel[3] > 0 && ((x % 6 - 2).pow(2) + (y % 5 - 2).pow(2) <= 2) {
-            let alpha = pixel[3];
-            pixel[0] = alpha;
-            pixel[1] = alpha;
-            pixel[2] = alpha.saturating_sub(22);
-        }
     }
 }
 
