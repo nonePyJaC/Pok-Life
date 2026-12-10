@@ -1,0 +1,112 @@
+{
+  "species": "0133",
+  "revision": "da3105522997824b07237170d98070b537cecede",
+  "source": "https://raw.githubusercontent.com/PMDCollab/SpriteCollab/da3105522997824b07237170d98070b537cecede/sprite/0133/",
+  "credits": "2020-10-07 17:58:43.712400\tCHUNSOFT\tCUR\tUnspecified\tWalk,Attack,Strike,Shoot,Appeal,TailWhip,Sleep,Hurt,Idle,Swing,Double,Hop,Charge,Rotate,EventSleep,Wake,Eat,Tumble,Pose,Pull,Pain,Float,DeepBreath,Nod,Sit,LookUp,Sink,Trip,Laying,LeapForth,Head,Cringe,LostBalance,TumbleBack,Faint,HitGround",
+  "xml_sha256": "f33b22fb64b51cd4f5868df7433ceb4fbb0c58606364ba3faa7f326960452b28",
+  "actions": {
+    "Idle": {
+      "cell": [
+        24,
+        32
+      ],
+      "frames": 2,
+      "direction_rows": 8,
+      "source_ticks": [
+        16,
+        16
+      ],
+      "png_sha256": "1dec7d7524844f35a8f7c8c0574d9741edad6cb319a980a5097a825a58bbe4de",
+      "offsets_sha256": "32893143fd1eae79830feb224ea42e2036e30d08418ef8160430186097a633be"
+    },
+    "Walk": {
+      "cell": [
+        40,
+        48
+      ],
+      "frames": 7,
+      "direction_rows": 8,
+      "source_ticks": [
+        4,
+        4,
+        4,
+        4,
+        6,
+        2,
+        2
+      ],
+      "png_sha256": "037329dca93572a20115e679f10a85d4981b7cb961b6c8f0fd9c78745ba98cc0",
+      "offsets_sha256": "11ffc19f9f4965e57f44b684857660a12dd8a0a123861421450780e9ddcbe4b0"
+    },
+    "Sleep": {
+      "cell": [
+        32,
+        24
+      ],
+      "frames": 2,
+      "direction_rows": 1,
+      "source_ticks": [
+        30,
+        35
+      ],
+      "png_sha256": "812c0b91103e414625e210dac8a6b272f74438c775899290633e46c74f4e72d2",
+      "offsets_sha256": "7b30e3a93f08c55ccb6c97a206d15edb0f79617b002a6c9a6d566a39c12c7285"
+    },
+    "Eat": {
+      "cell": [
+        24,
+        32
+      ],
+      "frames": 4,
+      "direction_rows": 1,
+      "source_ticks": [
+        6,
+        8,
+        6,
+        8
+      ],
+      "png_sha256": "eea07aa8a0511ba24dedc50698aace17db08ec48d1518ac3cc49baa9933344f2",
+      "offsets_sha256": "09626788cd3fd200654434dbba11a2703d78b0b02732fd7a78ccc22688e9c55b"
+    },
+    "Wake": {
+      "cell": [
+        32,
+        32
+      ],
+      "frames": 6,
+      "direction_rows": 8,
+      "source_ticks": [
+        8,
+        4,
+        14,
+        8,
+        4,
+        4
+      ],
+      "png_sha256": "f014e8835b6218a8c2a7dbbbf2be09f0e52e12eb17d673cd29ab5fd331111f9e",
+      "offsets_sha256": "893644b2e1c804a7e63f5123165aacc1b73d9cc1c25dbfe0a069370b3ff9f570"
+    },
+    "Hop": {
+      "cell": [
+        32,
+        80
+      ],
+      "frames": 10,
+      "direction_rows": 8,
+      "source_ticks": [
+        2,
+        1,
+        2,
+        3,
+        4,
+        4,
+        3,
+        2,
+        1,
+        2
+      ],
+      "png_sha256": "08bdb1e04a91dbc052b0274eb75873cafef125c625c07d63b90e3c5fbf1eb00c",
+      "offsets_sha256": "f2c220a13be5db5307249866051d4aabe2bd5859d0565a80cd557aaf78a6dc22"
+    }
+  }
+}

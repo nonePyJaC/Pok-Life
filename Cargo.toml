@@ -1,0 +1,8 @@
+[package]
+name = "pokelife-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+windows-sys = { version = "=0.59.0", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Threading", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging"] }
