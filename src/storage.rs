@@ -226,7 +226,19 @@ fn decode(bytes: &[u8]) -> io::Result<World> {
     if ver < u64::from(SAVE_VERSION) {
         value["schema_version"] = serde_json::json!(SAVE_VERSION);
     }
-    let world = serde_json::from_value(value).map_err(invalid)?;
+    let mut world: World = serde_json::from_value(value).map_err(invalid)?;
+    if ver < 4 {
+        use crate::travel::Route;
+        for route in [Route::Meadow, Route::Creek] {
+            if world
+                .diary
+                .iter()
+                .any(|entry| entry.kind == "trip" && entry.place == route.name())
+            {
+                world.visited.insert(route);
+            }
+        }
+    }
     validate(&world)?;
     Ok(world)
 }

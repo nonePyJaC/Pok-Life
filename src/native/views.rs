@@ -56,6 +56,7 @@ pub(super) const TABS: [(usize, &str, Icon); 6] = [
 fn grid4(i: i32, y: i32, h: i32) -> [i32; 4] {
     [16 + i * 144, y, 136, h]
 }
+pub(super) const BAG_PER_PAGE: usize = 6;
 fn grid3(i: i32, y: i32, h: i32) -> [i32; 4] {
     [16 + i * 192, y, 184, h]
 }
@@ -98,9 +99,11 @@ pub(super) fn buttons(page: Page, tabs: bool) -> Vec<Button> {
             b(DISPLAY, "摆放纪念品", grid4(3, 428, 42), Tool, Some(Star)),
         ],
         Page::Bag => vec![
-            b(FEED, "喂树果", grid3(0, 428, 42), Primary, Some(Berry)),
-            b(PACK, "准备行囊", grid3(1, 428, 42), Tool, Some(Pack)),
-            b(DISPLAY, "摆放纪念品", grid3(2, 428, 42), Tool, Some(Star)),
+            b(FEED, "喂树果", [16, 428, 124, 42], Primary, Some(Berry)),
+            b(PACK, "准备行囊", [148, 428, 136, 42], Tool, Some(Pack)),
+            b(DISPLAY, "摆放纪念品", [292, 428, 146, 42], Tool, Some(Star)),
+            b(NEWER, "上一页", [446, 428, 64, 42], Plain, None),
+            b(OLDER, "下一页", [518, 428, 66, 42], Plain, None),
         ],
         Page::Journal => vec![
             b(NEXT, "下一只宠物", grid3(0, 432, 36), Plain, Some(Swap)),
@@ -505,7 +508,7 @@ unsafe fn header(p: &Paint, v: &View) {
     let h = &v.head;
     p.scenery(t, 0, 0);
     if let Some((route, rainy)) = h.route {
-        if route == Route::Creek {
+        if matches!(route, Route::Creek | Route::Coast | Route::Lake) {
             p.poly(
                 &[(560, 104), (530, 110), (500, 120), (470, 120), (512, 108)],
                 0x8ac7cd,
@@ -713,8 +716,10 @@ unsafe fn house(p: &Paint, t: &Theme, h: &HouseBody) {
             CENTER,
         );
     }
-    for (i, (icon, _, count)) in h.shelf.iter().enumerate().take(8) {
-        let (x, y) = (392 + (i as i32 % 4) * 32, 192 + (i as i32 / 4) * 36);
+    let first = h.featured.unwrap_or(0) / 8 * 8;
+    for (slot, (icon, _, count)) in h.shelf.iter().skip(first).take(8).enumerate() {
+        let i = first + slot;
+        let (x, y) = (392 + (slot as i32 % 4) * 32, 192 + (slot as i32 / 4) * 36);
         if h.featured == Some(i) {
             p.round(
                 rect(x - 3, y - 3, 26, 24),
@@ -760,7 +765,7 @@ unsafe fn house(p: &Paint, t: &Theme, h: &HouseBody) {
 
 unsafe fn bag(p: &Paint, t: &Theme, items: &[BagItem], line: &str) {
     let pal = &t.palette;
-    for (i, item) in items.iter().enumerate().take(6) {
+    for (i, item) in items.iter().enumerate().take(BAG_PER_PAGE) {
         let (x, y) = (16 + (i as i32 % 2) * 288, 172 + (i as i32 / 2) * 70);
         p.frame(rect(x, y, 280, 64), pal.line.0, pal.card.0);
         p.frame(rect(x + 7, y + 7, 50, 50), pal.line.0, pal.soft.0);

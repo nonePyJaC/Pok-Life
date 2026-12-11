@@ -1,7 +1,8 @@
+pub(crate) use crate::travel::Route;
 #[cfg(any(windows, test))]
 use crate::{content::Content, sprite::Pose};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(any(windows, test))]
 const OFFLINE_LIMIT: i64 = 8 * 3600;
@@ -9,7 +10,7 @@ const MAX_PETS: usize = 8;
 const MAX_MESS: usize = 5;
 #[cfg(any(windows, test))]
 const MAX_NOTES: usize = 400;
-pub(crate) const SAVE_VERSION: u32 = 3;
+pub(crate) const SAVE_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub(crate) enum Activity {
@@ -118,28 +119,13 @@ pub(crate) struct Entry {
     pub postcard: Option<String>,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Route {
-    #[default]
-    Meadow,
-    Creek,
-}
-
-impl Route {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Meadow => "家附近的草地",
-            Self::Creek => "林间浅溪",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Trip {
     pub id: u64,
     #[serde(default)]
     pub destination: Route,
+    #[serde(default = "default_supply")]
+    pub supply: String,
     #[serde(default)]
     pub notes_written: u8,
     pub party: Vec<u64>,
@@ -148,6 +134,10 @@ pub(crate) struct Trip {
     pub seed: u64,
     pub rainy: bool,
     pub observed: bool,
+}
+
+fn default_supply() -> String {
+    "berry".into()
 }
 
 #[cfg(any(windows, test))]
@@ -167,22 +157,17 @@ impl Trip {
     }
 
     fn note_key(&self, stage: u8) -> &'static str {
-        match (stage, self.destination) {
-            (0, _) => "trip_depart",
-            (1, Route::Creek) if self.rainy => "creek_rain",
-            (1, Route::Creek) => "creek_pool",
-            (1, Route::Meadow) if self.rainy => "meadow_rain",
-            (1, Route::Meadow) => "meadow_flower",
-            (_, Route::Creek) => "creek_home",
-            (_, Route::Meadow) => "meadow_home",
+        match stage {
+            0 => "trip_depart",
+            1 => &self.destination.encounter(self.seed, self.rainy).note,
+            _ => &self.destination.data().home,
         }
     }
 
     pub fn stage_name(&self, now: i64) -> &'static str {
-        match (self.stage(now), self.destination) {
-            (0, _) => "沿小径出发",
-            (1, Route::Creek) => "在溪畔寻宝",
-            (1, Route::Meadow) => "在草丛探索",
+        match self.stage(now) {
+            0 => "沿小径出发",
+            1 => &self.destination.data().activity,
             _ => "踏上归途",
         }
     }
@@ -219,6 +204,10 @@ pub(crate) struct World {
     pub packed: Option<String>,
     #[serde(default)]
     pub planned_route: Route,
+    #[serde(default)]
+    pub choose_route_on_departure: bool,
+    #[serde(default)]
+    pub visited: BTreeSet<Route>,
     pub trip: Option<Trip>,
     pub next_trip: i64,
     pub diary: Vec<Entry>,
@@ -252,6 +241,8 @@ impl World {
             environmental_cleanliness: 100,
             packed: None,
             planned_route: Route::Meadow,
+            choose_route_on_departure: false,
+            visited: BTreeSet::new(),
             trip: None,
             next_trip: now,
             diary: Vec::new(),
@@ -533,6 +524,50 @@ impl World {
         Ok(())
     }
 
+    pub fn pack_for(&mut self, route: Option<Route>, content: &Content) -> Result<String, String> {
+        if self.packed.is_some() || self.trip.is_some() {
+            return Err("已经准备好行囊或正在旅行。".into());
+        }
+        if route.is_some_and(|r| !r.open(&self.visited)) {
+            return Err("还没有找到这条路。".into());
+        }
+        self.toggle_pack(content)?;
+        self.choose_route_on_departure = route.is_none();
+        if let Some(r) = route {
+            self.planned_route = r;
+        }
+        Ok(format!("行囊已备好 · {}。", self.itinerary()))
+    }
+
+    pub fn itinerary(&self) -> &'static str {
+        if self.choose_route_on_departure {
+            "由宠物选择目的地"
+        } else {
+            self.planned_route.name()
+        }
+    }
+
+    fn choose_route(&self, seed: u64, lead: u64) -> Route {
+        if !self.choose_route_on_departure && self.planned_route.open(&self.visited) {
+            return self.planned_route;
+        }
+        let curious = self
+            .pet(lead)
+            .is_ok_and(|p| mix(seed) % 100 < u64::from(p.curiosity()));
+        let open: Vec<_> = Route::all().filter(|r| r.open(&self.visited)).collect();
+        let unexplored: Vec<_> = open
+            .iter()
+            .copied()
+            .filter(|r| !self.visited.contains(r))
+            .collect();
+        let choices = if curious && !unexplored.is_empty() {
+            &unexplored
+        } else {
+            &open
+        };
+        choices[(seed % choices.len() as u64) as usize]
+    }
+
     pub fn toggle_pack(&mut self, content: &Content) -> Result<String, String> {
         if self.trip.is_some() {
             return Err("旅行归来后才能整理下一份行囊。".into());
@@ -706,22 +741,21 @@ impl World {
             if !party.is_empty() {
                 let id = self.id();
                 let seed = mix(id ^ to as u64);
+                let destination = self.choose_route(seed, party[0]);
                 self.trip = Some(Trip {
                     id,
-                    destination: self.planned_route,
+                    destination,
+                    supply: self.packed.take().expect("trip requires a packed supply"),
                     notes_written: 0,
                     party,
                     departed: to,
                     returns: to
-                        + match self.planned_route {
-                            Route::Meadow => travel_secs,
-                            Route::Creek => travel_secs + travel_secs / 3,
-                        },
+                        + (travel_secs * destination.data().minutes / Route::Meadow.data().minutes)
+                            .max(1),
                     seed,
                     rainy: weather && rain_event(seed),
                     observed: false,
                 });
-                self.packed = None;
                 self.settle_trip(to, content);
                 critical = true;
             }
@@ -739,8 +773,14 @@ impl World {
         }
         let mut trip = self.trip.take().unwrap();
         for stage in trip.notes_written..due {
-            if stage == 1 && trip.destination == Route::Meadow {
-                self.dex.entry("sprout".into()).or_insert(Dex {
+            if let Some(species) = trip
+                .destination
+                .encounter(trip.seed, trip.rainy)
+                .species
+                .as_ref()
+                .filter(|_| stage == 1)
+            {
+                self.dex.entry(species.clone()).or_insert(Dex {
                     first_seen: trip.checkpoint(stage),
                     place: trip.destination.name().into(),
                     ..Dex::default()
@@ -764,24 +804,30 @@ impl World {
             self.trip = Some(trip);
             return true;
         }
-        let souvenir = trip.rainy || trip.seed.is_multiple_of(3);
-        let reward = if trip.destination == Route::Creek {
-            "river_glass"
-        } else if souvenir {
-            "pebble"
+        let reward = trip
+            .destination
+            .encounter(trip.seed, trip.rainy)
+            .reward
+            .as_str();
+        let newly_opened: Vec<_> = if self.visited.contains(&trip.destination) {
+            Vec::new()
         } else {
-            "seed"
+            let locked: Vec<_> = Route::all().filter(|r| !r.open(&self.visited)).collect();
+            self.visited.insert(trip.destination);
+            locked
+                .into_iter()
+                .filter(|r| r.open(&self.visited))
+                .collect()
         };
         *self.inventory.entry(reward.into()).or_default() += 1;
         *self.inventory.entry("berry".into()).or_default() += 1;
         for id in &trip.party {
             let Ok(pet) = self.pet(*id) else { continue };
-            let key = if trip.destination == Route::Creek {
-                "postcard_creek"
-            } else if trip.rainy {
-                "postcard_rain"
+            let d = trip.destination.data();
+            let key = if trip.rainy {
+                d.rainy_postcard.as_ref().unwrap_or(&d.postcard)
             } else {
-                "postcard_sunny"
+                &d.postcard
             };
             let mut text = content.entry(key, &pet.name, trip.destination.name(), trip.returns);
             if trip.party.len() > 1 {
@@ -805,6 +851,17 @@ impl World {
                 content.items[reward].name
             );
             self.evolve(*id, content);
+            for route in &newly_opened {
+                self.record(
+                    content,
+                    *id,
+                    "map_discovery",
+                    route.name(),
+                    true,
+                    None,
+                    trip.returns,
+                );
+            }
         }
         if let [a, b] = trip.party.as_slice() {
             let bond = self

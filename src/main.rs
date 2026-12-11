@@ -15,6 +15,7 @@ mod sprite;
 mod storage;
 #[cfg(any(windows, test))]
 mod theme;
+mod travel;
 
 fn main() {
     if let Err(e) = run() {

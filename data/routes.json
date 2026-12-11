@@ -1,0 +1,244 @@
+{
+  "meadow": {
+    "name": "家附近的草地",
+    "minutes": 30,
+    "requires": [],
+    "activity": "在草丛探索",
+    "sunny": [
+      {
+        "note": "meadow_flower",
+        "reward": "pebble",
+        "species": "sprout"
+      },
+      {
+        "note": "meadow_flower",
+        "reward": "seed",
+        "species": "sprout"
+      },
+      {
+        "note": "meadow_flower",
+        "reward": "seed",
+        "species": "sprout"
+      }
+    ],
+    "rain": [
+      {
+        "note": "meadow_rain",
+        "reward": "pebble",
+        "species": "sprout"
+      }
+    ],
+    "home": "meadow_home",
+    "postcard": "postcard_sunny",
+    "rainy_postcard": "postcard_rain"
+  },
+  "creek": {
+    "name": "林间浅溪",
+    "minutes": 40,
+    "requires": [],
+    "activity": "在溪畔寻宝",
+    "sunny": [
+      {
+        "note": "creek_pool",
+        "reward": "river_glass"
+      }
+    ],
+    "rain": [
+      {
+        "note": "creek_rain",
+        "reward": "river_glass"
+      }
+    ],
+    "home": "creek_home",
+    "postcard": "postcard_creek"
+  },
+  "woodland": {
+    "name": "林间小路",
+    "minutes": 45,
+    "requires": [
+      "meadow"
+    ],
+    "activity": "辨认林中脚印",
+    "sunny": [
+      {
+        "note": "woodland_a",
+        "reward": "berry"
+      },
+      {
+        "note": "woodland_b",
+        "reward": "seed",
+        "species": "sprout"
+      }
+    ],
+    "rain": [
+      {
+        "note": "woodland_rain",
+        "reward": "berry"
+      }
+    ],
+    "home": "woodland_home",
+    "postcard": "woodland_card"
+  },
+  "lake": {
+    "name": "宁静湖泊",
+    "minutes": 50,
+    "requires": [
+      "creek"
+    ],
+    "activity": "守候湖面涟漪",
+    "sunny": [
+      {
+        "note": "lake_a",
+        "reward": "water_stone"
+      },
+      {
+        "note": "lake_b",
+        "reward": "river_glass",
+        "species": "eevee"
+      }
+    ],
+    "rain": [
+      {
+        "note": "lake_rain",
+        "reward": "water_stone"
+      }
+    ],
+    "home": "lake_home",
+    "postcard": "lake_card"
+  },
+  "coast": {
+    "name": "海边小镇",
+    "minutes": 60,
+    "requires": [
+      "lake"
+    ],
+    "activity": "沿潮线拾贝",
+    "sunny": [
+      {
+        "note": "coast_a",
+        "reward": "shell"
+      },
+      {
+        "note": "coast_b",
+        "reward": "shell"
+      }
+    ],
+    "rain": [
+      {
+        "note": "coast_rain",
+        "reward": "shell"
+      }
+    ],
+    "home": "coast_home",
+    "postcard": "coast_card"
+  },
+  "cave": {
+    "name": "古老山洞",
+    "minutes": 65,
+    "requires": [
+      "woodland"
+    ],
+    "activity": "查探岩层晶光",
+    "sunny": [
+      {
+        "note": "cave_a",
+        "reward": "fire_stone"
+      },
+      {
+        "note": "cave_b",
+        "reward": "thunder_stone"
+      }
+    ],
+    "rain": [
+      {
+        "note": "cave_rain",
+        "reward": "fire_stone"
+      }
+    ],
+    "home": "cave_home",
+    "postcard": "cave_card"
+  },
+  "forest": {
+    "name": "神秘森林",
+    "minutes": 75,
+    "requires": [
+      "woodland",
+      "lake"
+    ],
+    "activity": "寻找林间微光",
+    "sunny": [
+      {
+        "note": "forest_a",
+        "reward": "seed"
+      },
+      {
+        "note": "forest_b",
+        "reward": "fern_leaf",
+        "species": "eevee"
+      }
+    ],
+    "rain": [
+      {
+        "note": "forest_rain",
+        "reward": "fern_leaf"
+      }
+    ],
+    "home": "forest_home",
+    "postcard": "forest_card"
+  },
+  "ruins": {
+    "name": "高山遗迹",
+    "minutes": 95,
+    "requires": [
+      "cave",
+      "forest"
+    ],
+    "activity": "拓下石壁纹样",
+    "sunny": [
+      {
+        "note": "ruins_a",
+        "reward": "rubbing"
+      },
+      {
+        "note": "ruins_b",
+        "reward": "rubbing"
+      }
+    ],
+    "rain": [
+      {
+        "note": "ruins_rain",
+        "reward": "rubbing"
+      }
+    ],
+    "home": "ruins_home",
+    "postcard": "ruins_card"
+  },
+  "market": {
+    "name": "宝可梦集市",
+    "minutes": 70,
+    "requires": [
+      "coast",
+      "woodland"
+    ],
+    "activity": "逛摊位交换礼物",
+    "sunny": [
+      {
+        "note": "market_a",
+        "reward": "market_stamp"
+      },
+      {
+        "note": "market_b",
+        "reward": "market_stamp",
+        "species": "eevee"
+      }
+    ],
+    "rain": [
+      {
+        "note": "market_rain",
+        "reward": "berry"
+      }
+    ],
+    "home": "market_home",
+    "postcard": "market_card"
+  }
+}

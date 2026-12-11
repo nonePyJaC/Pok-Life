@@ -652,3 +652,121 @@ fn foraging_restores_travel_supplies_once_across_restarts() {
     replay.forage(id, &content).unwrap();
     assert_eq!(replay.quantity("berry"), 1);
 }
+
+#[test]
+fn travel_map_unlocks_from_completed_routes_and_survives_reopening() {
+    use crate::travel::Route;
+    let (content, mut world, id) = family();
+    assert_eq!(
+        Route::all()
+            .filter(|r| r.open(&world.visited))
+            .collect::<Vec<_>>(),
+        [Route::Meadow, Route::Creek]
+    );
+    assert!(world.pack_for(Some(Route::Ruins), &content).is_err());
+    assert_eq!(world.quantity("berry"), 3);
+    let dir = Temp::new();
+    let store = Store::open(&dir.0).unwrap();
+    // The player can reach every destination by following its discoveries in sequence.
+    for route in Route::all() {
+        let data = route.data();
+        for encounter in data.sunny.iter().chain(&data.rain) {
+            assert!(content.journal.contains_key(&encounter.note));
+            assert!(content.items.contains_key(&encounter.reward));
+            assert!(encounter
+                .species
+                .as_ref()
+                .is_none_or(|s| content.species.contains_key(s)));
+        }
+        for note in [&data.home, &data.postcard]
+            .into_iter()
+            .chain(data.rainy_postcard.as_ref())
+        {
+            assert!(content.journal.contains_key(note));
+        }
+        let pet = &mut world.pets[0];
+        pet.stats = Default::default();
+        pet.activity = Activity::Idle;
+        world.next_trip = world.cursor;
+        world.pack_for(Some(route), &content).unwrap();
+        let begin = world.cursor;
+        for at in begin + 1..begin + 121 {
+            world.advance(at, &content, true, false, 30, None);
+            if world.trip.is_some() {
+                break;
+            }
+        }
+        let trip = world.trip.clone().unwrap();
+        assert_eq!(trip.destination, route);
+        assert_eq!(trip.supply, "berry");
+        assert_eq!(trip.returns - trip.departed, data.minutes);
+        let known = world.visited.clone();
+        store.save(&world).unwrap();
+        (world, _) = store.load().unwrap();
+        assert!(!world.visited.contains(&route));
+        let reward = &route.encounter(trip.seed, trip.rainy).reward;
+        let before = world.quantity(reward);
+        world.advance(trip.returns, &content, true, true, 30, None);
+        assert_eq!(
+            world.quantity(reward),
+            before + 1 + u32::from(reward == "berry")
+        );
+        assert!(world.visited.contains(&route));
+        for next in Route::all().filter(|r| !r.open(&known) && r.open(&world.visited)) {
+            assert_eq!(
+                world
+                    .diary
+                    .iter()
+                    .filter(|e| e.pet == id && e.kind == "map_discovery" && e.place == next.name())
+                    .count(),
+                1
+            );
+        }
+        let saved = world.inventory.clone();
+        store.save(&world).unwrap();
+        (world, _) = store.load().unwrap();
+        world.advance(trip.returns + 1, &content, true, true, 30, None);
+        assert_eq!(world.inventory, saved);
+    }
+    assert_eq!(world.visited.len(), 9);
+}
+
+#[test]
+fn earlier_travel_diaries_unlock_routes_and_autonomous_trips_use_the_map() {
+    use crate::travel::Route;
+    let (content, mut world, _) = family();
+    world.pack_for(Some(Route::Creek), &content).unwrap();
+    for t in START + 1..START + 90 {
+        world.advance(t, &content, false, false, 30, None);
+        if world.trip.is_some() {
+            break;
+        }
+    }
+    let trip = world.trip.clone().unwrap();
+    world.advance(trip.returns, &content, false, true, 30, None);
+    let mut old = serde_json::to_value(&world).unwrap();
+    old["schema_version"] = 3.into();
+    let root = old.as_object_mut().unwrap();
+    root.remove("visited");
+    root.remove("choose_route_on_departure");
+    let dir = Temp::new();
+    let store = Store::open(&dir.0).unwrap();
+    fs::write(dir.0.join("save.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+    let (mut world, backup) = store.load().unwrap();
+    assert!(!backup);
+    assert!(Route::Lake.open(&world.visited));
+    assert!(!Route::Coast.open(&world.visited));
+    world.pack_for(None, &content).unwrap();
+    world.next_trip = world.cursor;
+    store.save(&world).unwrap();
+    let (mut world, _) = store.load().unwrap();
+    assert!(world.choose_route_on_departure);
+    let start = world.cursor;
+    for t in start + 1..start + 200 {
+        world.advance(t, &content, false, false, 30, None);
+        if world.trip.is_some() {
+            break;
+        }
+    }
+    assert!(world.trip.unwrap().destination.open(&world.visited));
+}

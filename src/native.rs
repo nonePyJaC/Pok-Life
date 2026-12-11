@@ -90,7 +90,9 @@ unsafe extern "system" fn control(window: HWND, message: u32, w: WPARAM, l: LPAR
                 .unwrap_or_else(|| DefWindowProcW(window, message, w, l))
         }
         WM_MOUSEWHEEL => {
-            if views::view(window).is_some_and(|v| matches!(v.page, Page::Journal | Page::Dex)) {
+            if views::view(window)
+                .is_some_and(|v| matches!(v.page, Page::Journal | Page::Dex | Page::Bag))
+            {
                 let older = ((w >> 16) as u16 as i16) < 0;
                 post_input(
                     window,
@@ -640,6 +642,8 @@ fn cursor_position() -> (i32, i32) {
 
 struct Animal {
     explorer: explore::Explorer,
+    away: bool,
+    journey_started: Option<Instant>,
     layer: Layer,
     foot: (i32, i32),
     home: i32,
@@ -657,9 +661,11 @@ struct Animal {
 }
 
 impl Animal {
-    fn new(id: u64, foot: (i32, i32), now: Instant) -> io::Result<Self> {
+    fn new(id: u64, foot: (i32, i32), now: Instant, away: bool) -> io::Result<Self> {
         Ok(Self {
             explorer: explore::Explorer::new(id, now),
+            away,
+            journey_started: None,
             layer: Layer::new(foot)?,
             foot,
             home: foot.0,
@@ -869,6 +875,13 @@ impl App {
 
     fn page_count(&self) -> usize {
         match self.panel.as_ref().map(|p| p.page) {
+            Some(Page::Bag) => self
+                .session
+                .content
+                .items
+                .len()
+                .div_ceil(views::BAG_PER_PAGE)
+                .max(1),
             Some(Page::Journal) => views::journal_pages(
                 &self
                     .diary_of_selected()
@@ -1060,25 +1073,34 @@ impl App {
                         .panel
                         .as_ref()
                         .map_or(self.controller.0, |p| p.window.0);
-                    let route = match menu(
-                        owner,
-                        &[
-                            (1, "草地小径 · 30 分钟 · 种子或圆石"),
-                            (2, "林间浅溪 · 40 分钟 · 溪水玻璃石"),
-                        ],
-                    ) {
-                        1 => Route::Meadow,
-                        2 => Route::Creek,
-                        _ => return Ok(()),
+                    let routes: Vec<_> = Route::all().collect();
+                    let mut labels = vec![(1, "让宠物自己选 · 探索已发现的地点".into())];
+                    for (i, route) in routes.iter().enumerate() {
+                        let d = route.data();
+                        if route.open(&self.session.world.visited) {
+                            labels.push((i + 2, format!("{} · {} 分钟", route.name(), d.minutes)));
+                        } else {
+                            let before = d
+                                .requires
+                                .iter()
+                                .filter(|r| !self.session.world.visited.contains(r))
+                                .map(|r| r.name())
+                                .collect::<Vec<_>>()
+                                .join("、");
+                            labels.push((0, format!("{} · 先从{}归来", route.name(), before)));
+                        }
+                    }
+                    let items: Vec<_> = labels.iter().map(|(id, s)| (*id, s.as_str())).collect();
+                    let route = match menu(owner, &items) {
+                        0 => return Ok(()),
+                        1 => None,
+                        k => routes
+                            .get(k - 2)
+                            .copied()
+                            .map(Some)
+                            .ok_or("找不到这条路线。")?,
                     };
-                    self.session.notice = self.session.change(|w, c| {
-                        w.toggle_pack(c)?;
-                        w.planned_route = route;
-                        Ok(format!(
-                            "已为{}装好一枚树果，宠物会在状态合适时出发。",
-                            route.name()
-                        ))
-                    })?;
+                    self.session.notice = self.session.change(|w, c| w.pack_for(route, c))?;
                 }
             }
             EXIT => self.quit = true,
@@ -1830,9 +1852,24 @@ impl App {
                 (views::Body::House(house), summary)
             }
             Page::Bag => {
-                let items: Vec<_> = content
-                    .items
-                    .iter()
+                let mut catalogue: Vec<_> = content.items.iter().collect();
+                catalogue.sort_by_key(|(key, _)| {
+                    (
+                        match key.as_str() {
+                            "berry" => 0,
+                            "kibble" => 1,
+                            _ if world.quantity(key) > 0 => 2,
+                            _ => 3,
+                        },
+                        key.as_str(),
+                    )
+                });
+                let pages = catalogue.len().div_ceil(views::BAG_PER_PAGE).max(1);
+                let index = self.journal_page.min(pages - 1);
+                let items: Vec<_> = catalogue
+                    .into_iter()
+                    .skip(index * views::BAG_PER_PAGE)
+                    .take(views::BAG_PER_PAGE)
                     .map(|(key, item)| views::BagItem {
                         icon: icons::for_item(if item.icon.is_empty() {
                             key
@@ -1857,13 +1894,18 @@ impl App {
                     .sum();
                 head.kicker = format!("{region} · 背包");
                 head.title = "背包".into();
-                head.line = format!("树果 {} · 纪念品 {souvenirs} 件", world.quantity("berry"));
+                head.line = format!(
+                    "树果 {} · 纪念品 {souvenirs} 件 · 第 {}/{} 页",
+                    world.quantity("berry"),
+                    index + 1,
+                    pages
+                );
                 let line = if let Some(t) = &world.trip {
                     format!("旅行中 · {}", journey_line(t))
                 } else if world.packed.is_some() {
                     format!(
                         "行囊已备好 · {}。状态合适时，它会自己出发。",
-                        world.planned_route.name()
+                        world.itinerary()
                     )
                 } else {
                     "行囊是空的。装一枚树果，宠物会在状态合适时自己出门。".into()
@@ -2023,7 +2065,11 @@ impl App {
                     views::sync(w, NEXT, pets > 1, None);
                     views::sync(w, PACK, pets > 0, Some(pack_label));
                 }
-                Page::Bag => views::sync(w, PACK, pets > 0, Some(pack_label)),
+                Page::Bag => {
+                    views::sync(w, PACK, pets > 0, Some(pack_label));
+                    views::sync(w, NEWER, self.journal_page > 0, None);
+                    views::sync(w, OLDER, self.journal_page + 1 < self.page_count(), None);
+                }
                 Page::Journal | Page::Dex => {
                     let (index, total) = match &body {
                         views::Body::Journal { page, .. } => *page,
@@ -2100,7 +2146,12 @@ impl App {
                 {
                     let placed =
                         constrain((foot.0 - (i as i32 * 110), foot.1), work_area(foot).work);
-                    entry.insert(Animal::new(pet.id, placed, now)?);
+                    entry.insert(Animal::new(
+                        pet.id,
+                        placed,
+                        now,
+                        self.session.world.away(pet.id),
+                    )?);
                 }
             }
         }
@@ -2110,14 +2161,31 @@ impl App {
             let hide = settings.hidden
                 || settings.focus
                 || i >= settings.visible_pets
-                || world.away(pet.id)
                 || self.smoke == Some(Smoke::Hidden)
                 || hide_app
                 || (self.smoke.is_none() && settings.hide_fullscreen && screen_fullscreen(area));
             let Some(animal) = self.animals.get_mut(&pet.id) else {
                 continue;
             };
-            if hide {
+            let away = world.away(pet.id);
+            if away != animal.away {
+                animal.away = away;
+                animal.journey_started = Some(now);
+                animal.explorer.interrupt(now);
+                animal.next_frame = now;
+            }
+            if hide
+                || settings.paused
+                || self.smoke.is_some()
+                || self.drag.as_ref().is_some_and(|d| d.id == pet.id)
+                || self.effect.as_ref().is_some_and(|e| e.id() == pet.id)
+                || animal.journey_started.is_some_and(|start| {
+                    now.saturating_duration_since(start) >= Duration::from_millis(1400)
+                })
+            {
+                animal.journey_started = None;
+            }
+            if hide || away && animal.journey_started.is_none() {
                 if animal.visible {
                     animal.layer.show(false)?;
                     animal.visible = false;
@@ -2165,6 +2233,24 @@ impl App {
             if dragging.is_some() {
                 pose = Pose::Idle;
             }
+            let mut drawn_foot = animal.foot;
+            if let Some(start) = animal.journey_started {
+                let t = (now.saturating_duration_since(start).as_secs_f32() / 1.4).clamp(0.0, 1.0);
+                let side = if animal.foot.0 > area.work.right - 130 {
+                    -1
+                } else {
+                    1
+                };
+                let progress = if away { t } else { 1.0 - t };
+                drawn_foot.0 += side * (72.0 * progress) as i32;
+                drawn_foot.1 -= (14.0 * (std::f32::consts::PI * t).sin()) as i32;
+                animal.direction = if (side > 0) == away { 2 } else { 6 };
+                pose = if (away && t < 0.4) || (!away && t > 0.6) {
+                    Pose::Hop
+                } else {
+                    Pose::Walk
+                };
+            }
             let scale = if area.dpi >= 144 {
                 (settings.scale + 1).min(4)
             } else {
@@ -2205,7 +2291,7 @@ impl App {
                     animal.frame = (animal.frame + 1) % count;
                 }
                 let frame = assets.frame(pose, direction, animal.frame);
-                let point = frame.position(animal.foot, scale, work);
+                let point = frame.position(drawn_foot, scale, work);
                 let bathing = bath_tick.map(|tick| bath::render(frame, tick));
                 let point = bath::window_origin(point, scale, bathing.is_some());
                 let drawn = bathing.as_ref().unwrap_or(frame);
@@ -2229,7 +2315,7 @@ impl App {
                 animal.painted_feedback = lit;
             } else {
                 let frame = assets.frame(pose, direction, animal.frame);
-                let point = frame.position(animal.foot, scale, work);
+                let point = frame.position(drawn_foot, scale, work);
                 let point = bath::window_origin(point, scale, bath_tick.is_some());
                 if point != animal.top_left {
                     animal.layer.relocate(point.0, point.1)?;
@@ -2324,6 +2410,9 @@ impl App {
             if animal.home < area.left || animal.home >= area.right {
                 animal.home = animal.foot.0;
                 animal.target = None;
+            }
+            if animal.away || animal.journey_started.is_some() {
+                continue;
             }
             if !animal.visible && self.smoke != Some(Smoke::Walk) {
                 continue;
@@ -2566,6 +2655,19 @@ mod tests {
             assert!(!unsafe { GetDlgItem(panel.window.0, button.id as i32) }.is_null());
         }
         every_page_paints_in_every_theme(&mut app)?;
+        app.command(BAG)?;
+        let mut seen = std::collections::BTreeSet::new();
+        let pages = app.page_count();
+        for _ in 0..pages {
+            let panel = app.panel.as_ref().unwrap();
+            let views::Body::Bag { items, .. } = &panel.view.body else {
+                panic!("expected the bag")
+            };
+            seen.extend(items.iter().map(|i| i.name.clone()));
+            app.command(OLDER)?;
+        }
+        assert_eq!(seen.len(), app.session.content.items.len());
+        app.command(STATUS)?;
         app.command(FEED)?;
         assert_eq!(app.session.world.quantity("berry"), 3);
         app.command(CANCEL)?;
@@ -2605,6 +2707,7 @@ mod tests {
         assert!(reloaded.settings.hidden);
         assert_eq!(reloaded.world.pet(id).unwrap().name, "测试伊布");
         assert_eq!(reloaded.world.quantity("berry"), 2);
+        leaving_and_returning_are_visible()?;
         neighbors_meet_on_the_desktop()?;
         ditto_play_flow()?;
         Ok(())
@@ -2658,6 +2761,48 @@ mod tests {
         app.inputs()?;
         assert!(app.panel.is_none());
         Ok(app.selected.unwrap())
+    }
+
+    fn leaving_and_returning_are_visible() -> io::Result<()> {
+        let temp = crate::regression::Temp::new();
+        let mut session = Session::open(Store::open(&temp.0)?)?;
+        let id = session
+            .change(|w, c| w.adopt("阿叶", "sprout", c))
+            .map_err(io::Error::other)?;
+        let mut app = App::start(
+            control_window(TITLE, WS_OVERLAPPED, 1, 1)?,
+            session,
+            Some(Smoke::Static),
+            &temp.0,
+        )?;
+        app.smoke = None;
+        app.session.settings.hide_fullscreen = false;
+        let t = Instant::now();
+        app.sync_animals(t)?;
+        app.session
+            .change(|w, c| w.pack_for(None, c))
+            .map_err(io::Error::other)?;
+        let start = app.session.world.cursor;
+        for at in start + 1..start + 100 {
+            app.session.advance(at, false, 30, None)?;
+            if app.session.world.trip.is_some() {
+                break;
+            }
+        }
+        let back = app.session.world.trip.as_ref().unwrap().returns;
+        app.sync_animals(t)?;
+        let a = &app.animals[&id];
+        assert!(a.visible && a.pose == Pose::Hop);
+        app.sync_animals(t + Duration::from_secs(2))?;
+        assert!(!app.animals[&id].visible);
+        app.session.advance(back, true, 30, None)?;
+        app.sync_animals(t + Duration::from_secs(3))?;
+        assert!(app.animals[&id].visible);
+        let arrived = app.animals[&id].top_left;
+        app.sync_animals(t + Duration::from_millis(4150))?;
+        assert_ne!(app.animals[&id].top_left, arrived);
+        assert_eq!(app.animals[&id].pose, Pose::Hop);
+        Ok(())
     }
 
     fn neighbors_meet_on_the_desktop() -> io::Result<()> {
@@ -2890,17 +3035,17 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
             app.update_panel(now);
             next_window = now;
         }
-        let animated_movement =
-            smoke.is_some_and(|s| s.0 == Smoke::Walk)
-                || smoke.is_none()
-                    && !app.session.settings.paused
-                    && app.animals.iter().any(|(id, sprite)| {
-                        sprite.visible
+        let animated_movement = smoke.is_some_and(|s| s.0 == Smoke::Walk)
+            || smoke.is_none()
+                && !app.session.settings.paused
+                && app.animals.iter().any(|(id, sprite)| {
+                    sprite.visible && sprite.journey_started.is_some()
+                        || sprite.visible
                             && sprite.explorer.animating()
                             && app.session.world.pet(*id).is_ok_and(|p| {
                                 matches!(p.activity, Activity::Walk | Activity::Idle)
                             })
-                    });
+                });
         let pointer_active =
             app.drag.is_some() || app.moving || app.effect.is_some() || animated_movement;
         if pointer_active && !last_pointer_active {
