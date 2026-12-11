@@ -1,4 +1,6 @@
 #[cfg(any(windows, test))]
+mod clock;
+#[cfg(any(windows, test))]
 mod content;
 #[cfg(windows)]
 mod desktop;
@@ -11,6 +13,8 @@ mod regression;
 mod session;
 mod sprite;
 mod storage;
+#[cfg(any(windows, test))]
+mod theme;
 
 fn main() {
     if let Err(e) = run() {
@@ -70,6 +74,8 @@ fn run() -> std::io::Result<()> {
         Some("--static" | "--isolated" | "--preview" | "--interact" | "--actions") => desktop::run(),
         #[cfg(windows)]
         Some("--play") => native::run(&root()?, None),
+        #[cfg(windows)]
+        Some("--ui-preview") => native::preview(&argument_path(args.next())?),
         #[cfg(windows)]
         Some("--smoke-play") => {
             let mode = match args.next().as_deref().and_then(|a| a.to_str()) {

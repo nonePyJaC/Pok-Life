@@ -5,15 +5,18 @@
     "bloom": {"name":"晴花","source":"PokéLife original pixel art","sprite":"original_bloom","activity":60,"sociability":65,"appetite":50}
   },
   "items": {
-    "kibble": {"name":"基础口粮","meal":19,"travel":false},
-    "berry": {"name":"树果","meal":32,"travel":true},
-    "seed": {"name":"草地种子","meal":null,"travel":false},
-    "river_glass": {"name":"溪水玻璃石","meal":null,"travel":false},
-    "pebble": {"name":"圆石纪念品","meal":null,"travel":false}
+    "kibble": {"name":"基础口粮","meal":19,"travel":false,"icon":"bowl","note":"每天都有的基础口粮，可在食盆里随时取用。"},
+    "berry": {"name":"树果","meal":32,"travel":true,"icon":"berry","note":"香甜的树果。可以直接投喂，也能装进行囊作旅途干粮。"},
+    "seed": {"name":"草地种子","meal":null,"travel":false,"souvenir":true,"icon":"seed","note":"从草地小径带回的种子，带着阳光的味道。"},
+    "river_glass": {"name":"溪水玻璃石","meal":null,"travel":false,"souvenir":true,"icon":"glass","note":"林间浅溪水底的淡青色玻璃石，对着光会闪。"},
+    "pebble": {"name":"圆石纪念品","meal":null,"travel":false,"souvenir":true,"icon":"pebble","note":"一颗被雨水洗得圆润的小石头。"}
   },
   "furniture": {
     "bed": "床边 · 上床后开始睡觉，休息时体力回升。",
-    "bowl": "食盆旁 · 吃下一份基础口粮后，饱腹度增加。"
+    "bowl": "食盆旁 · 吃下一份基础口粮后，饱腹度增加。",
+    "toy": "玩具角 · 玩一会儿心情变好，但会消耗体力。",
+    "plant": "窗边盆栽 · 阳光好的时候，宠物喜欢趴在旁边。",
+    "shelf": "展示柜 · 摆上旅行纪念品，偶尔会勾起回忆。"
   },
   "rates": {"satiety":6.0,"sleep":72.0,"idle_energy":4.0,"walk_energy":16.0,"cleanliness":5.0,"mood":3.0,"health":4.0,"bowel":2.0,"social":5.0},
   "journal": {
@@ -28,11 +31,12 @@
     "creek_pool":"{name} 蹲在浅滩边，拨开砂砾，水底露出一颗淡青色的玻璃石。",
     "creek_rain":"雨点把溪面敲出圆圈。{name} 在岸边的石缝里找到一颗玻璃石。",
     "creek_home":"{name} 把溪水玻璃石裹进叶片，绕过独木桥踏上回家的路。",
-    "postcard_creek":"浅溪来信 · 水底的光\\n我把{place}最亮的一小块带回来了。——{name}",
+    "postcard_creek":"浅溪来信 · 水底的光\n我把{place}最亮的一小块带回来了。——{name}",
     "trip":"{name} 在 {time} 从{place}回到家，打开了装着纪念品的行囊。",
     "postcard_sunny":"草地来信 · 晴天\n今天去{place}，阳光暖暖的。下次还想来。——{name}",
     "postcard_rain":"草地来信 · 雨天\n{place} 下了阵雨，我躲在一片大叶子底下。——{name}",
     "meet":"{name} 在{place}碰见了新朋友。",
-    "evolve":"{name} 在陪伴中成长为了{place}。"
+    "evolve":"{name} 在陪伴中成长为了{place}。",
+    "memory":"{name} 盯着展示柜里的{place}看了好一会儿，像是想起了那次旅途。"
   }
 }

@@ -1,11 +1,16 @@
-mod status;
+mod icons;
+mod paint;
+mod views;
 use crate::game::Route;
 use crate::sprite::props::{self, Prop};
+use paint::Portrait;
 
 pub(crate) unsafe fn status_tab(msg: &MSG) -> bool {
-    if msg.message != WM_KEYDOWN || msg.wParam != 9 { return false; }
+    if msg.message != WM_KEYDOWN || msg.wParam != 9 {
+        return false;
+    }
     let root = GetAncestor(msg.hwnd, GA_ROOT);
-    !GetDlgItem(root, status::CARD).is_null() && IsDialogMessageW(root, msg) != 0
+    views::view(root).is_some() && IsDialogMessageW(root, msg) != 0
 }
 
 use crate::{
@@ -66,10 +71,37 @@ pub(crate) fn post_input(window: HWND, message: u32, detail: LPARAM) {
 
 unsafe extern "system" fn control(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
-        WM_DRAWITEM if l != 0 && status::draw(&*(l as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT)) => 1,
-        WM_ERASEBKGND if !GetDlgItem(window, status::CARD).is_null() => {
-            status::background(window, w as HDC);
+        WM_DRAWITEM
+            if l != 0
+                && views::draw_item(
+                    &*(l as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT),
+                ) =>
+        {
             1
+        }
+        WM_PAINT if views::view(window).is_some() => {
+            views::paint(window);
+            0
+        }
+        WM_ERASEBKGND if views::view(window).is_some() => 1,
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC => {
+            views::control_color(window, w as HDC)
+                .unwrap_or_else(|| DefWindowProcW(window, message, w, l))
+        }
+        WM_MOUSEWHEEL => {
+            if views::view(window).is_some_and(|v| matches!(v.page, Page::Journal | Page::Dex)) {
+                let older = ((w >> 16) as u16 as i16) < 0;
+                post_input(
+                    window,
+                    WM_COMMAND,
+                    if older { OLDER } else { NEWER } as LPARAM,
+                );
+            }
+            0
+        }
+        WM_NCDESTROY => {
+            views::detach(window);
+            DefWindowProcW(window, message, w, l)
         }
         WM_QUERYENDSESSION => 1,
         WM_ENDSESSION => {
@@ -90,15 +122,19 @@ unsafe extern "system" fn control(window: HWND, message: u32, w: WPARAM, l: LPAR
                     r.bottom - r.top,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
-                if !GetDlgItem(window, status::CARD).is_null() {
-                    status::layout(window, (w & 0xffff) as u32);
+                if let Some(page) = views::view(window).map(|v| v.page) {
+                    views::layout(window, (w & 0xffff) as u32, page);
                 }
             }
             0
         }
         WM_COMMAND => {
-            if (w >> 16) as u16 == 0 {
-                post_input(window, message, w as u16 as LPARAM);
+            match (w >> 16) as u32 {
+                0 => post_input(window, message, w as u16 as LPARAM),
+                CBN_SELCHANGE if w as u16 as i32 == views::ADOPT_LIST => {
+                    InvalidateRect(window, null(), 0);
+                }
+                _ => {}
             }
             0
         }
@@ -219,12 +255,13 @@ impl Drop for Tray {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Page {
     Status,
     Settings,
     Journal,
     House,
+    Bag,
     Dex,
     Adopt,
 }
@@ -264,13 +301,14 @@ const OLDER: usize = 131;
 const NEWER: usize = 132;
 const IMITATE_EEVEE: usize = 133;
 const RESTORE_FORM: usize = 134;
+const BAG: usize = 135;
+const THEME: usize = 136;
 
 struct Panel {
     window: Window,
     page: Page,
-    body: HWND,
-    // The header reads the boxed snapshot while Windows paints. Drop the window first.
-    card: Option<Box<status::Card>>,
+    // Windows reads the boxed snapshot while painting. Drop the window first.
+    view: Box<views::View>,
     name: HWND,
     dropdown: HWND,
     species: Vec<String>,
@@ -278,56 +316,66 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(page: Page, session: &Session, eevee_ready: bool) -> io::Result<Self> {
+    fn new(
+        page: Page,
+        session: &Session,
+        eevee_ready: bool,
+        at: Option<(i32, i32)>,
+    ) -> io::Result<Self> {
         let title = match page {
             Page::Status => "宠物状态",
             Page::Settings => "设置",
             Page::Journal => "日记和明信片",
             Page::House => "小屋",
+            Page::Bag => "背包",
             Page::Dex => "图鉴",
             Page::Adopt => "领养宠物",
         };
         let window = control_window(
             &format!("{TITLE} · {title}"),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
-            522,
-            475,
+            views::WIDTH,
+            views::HEIGHT,
         )?;
-        let mut card = (page == Page::Status).then(Box::<status::Card>::default);
-        let body = if card.is_some() {
-            child(
-                window.0, "STATIC", "", status::CARD as usize,
-                WS_VISIBLE | windows_sys::Win32::System::SystemServices::SS_OWNERDRAW,
-                [0, 0, 1, 1],
-            )?
-        } else {
-            child(
-                window.0, "EDIT", "", 0,
-                WS_VISIBLE | WS_VSCROLL | ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32,
-                [16, 14, 473, 230],
-            )?
-        };
+        let view = Box::new(views::View {
+            theme: session.themes.get(&session.settings.theme).clone(),
+            page,
+            head: views::Head::default(),
+            body: views::Body::Empty(String::new()),
+        });
+        // SAFETY: the window is destroyed before `view` is freed (field order), which detaches it.
+        unsafe { views::attach(window.0, &*view) };
         let mut name = null_mut();
         let mut dropdown = null_mut();
         let mut species = Vec::new();
-        if page == Page::Adopt {
-            child(window.0, "STATIC", "名字", 0, WS_VISIBLE, [16, 259, 50, 26])?;
+        if let Some(at) = views::inputs(page) {
             name = child(
                 window.0,
                 "EDIT",
                 "",
-                0,
-                WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
-                [72, 256, 240, 26],
+                views::NAME_INPUT as usize,
+                WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+                at,
             )?;
-            child(window.0, "STATIC", "物种", 0, WS_VISIBLE, [16, 294, 50, 26])?;
+            if page == Page::Settings {
+                unsafe {
+                    SendMessageW(
+                        name,
+                        EM_SETCUEBANNER_LOCAL,
+                        0,
+                        wide("应用文件名，例如 game.exe").as_ptr() as LPARAM,
+                    );
+                }
+            }
+        }
+        if page == Page::Adopt {
             dropdown = child(
                 window.0,
                 "COMBOBOX",
                 "",
-                0,
+                views::ADOPT_LIST as usize,
                 WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
-                [72, 290, 240, 150],
+                views::DROPDOWN,
             )?;
             species = session.adoptable_species(eevee_ready);
             for id in &species {
@@ -339,73 +387,29 @@ impl Panel {
             unsafe {
                 SendMessageW(dropdown, CB_SETCURSEL, 0, 0);
             }
-        } else if page == Page::Settings {
-            name = child(
-                window.0,
-                "EDIT",
-                "",
-                0,
-                WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
-                [16, 224, 473, 24],
-            )?;
-            unsafe {
-                SendMessageW(
-                    name,
-                    EM_SETCUEBANNER_LOCAL,
-                    0,
-                    wide("应用文件名，例如 game.exe").as_ptr() as LPARAM,
-                );
-            }
         }
-        let actions: &[(usize, &str)] = match page {
-            Page::Adopt => &[(CONFIRM, "确认领养")],
-            Page::Status => status::ACTIONS,
-            Page::Settings => &[
-                (SCALE, "切换尺寸"),
-                (RANGE, "活动范围"),
-                (FOCUS, "切换专注"),
-                (FULLSCREEN, "全屏免打扰"),
-                (SILENT, "切换静音"),
-                (WEATHER, "虚拟天气"),
-                (VISIBLE, "可见数量"),
-                (BACKUP, "导出备份"),
-                (STATUS, "返回状态"),
-                (PAUSE, "暂停 / 恢复动画"),
-                (HIDE_APP, "添加 / 移除应用"),
-            ],
-            Page::Journal => &[
-                (STATUS, "返回状态"),
-                (NEXT, "下一只宠物"),
-                (OLDER, "更早"),
-                (NEWER, "更新"),
-            ],
-            Page::House => &[
-                (SLEEP, "用床睡觉"),
-                (TOY, "玩玩具"),
-                (KIBBLE, "使用食盆"),
-                (DISPLAY, "摆放纪念品"),
-                (STATUS, "返回状态"),
-            ],
-            Page::Dex => &[(ADOPT, "领养"), (STATUS, "返回状态")],
-        };
-        for (i, (id, label)) in actions.iter().enumerate() {
-            let pos = if page == Page::Adopt {
-                [16, 339, 144, 31]
-            } else {
-                [
-                    16 + (i % 3) as i32 * 160,
-                    256 + (i / 3) as i32 * 39,
-                    148,
-                    31,
-                ]
-            };
-            let style = if page == Page::Status { BS_OWNERDRAW as u32 } else { 0 };
-            child(window.0, "BUTTON", label, *id, WS_VISIBLE | WS_TABSTOP | style, pos)?;
+        for button in views::buttons(page, !session.world.pets.is_empty()) {
+            child(
+                window.0,
+                "BUTTON",
+                button.label,
+                button.id,
+                WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
+                button.at,
+            )?;
         }
         unsafe {
-            if let Some(model) = card.as_deref_mut() {
-                SetWindowLongPtrW(body, GWLP_USERDATA, model as *mut status::Card as isize);
-                status::layout(window.0, GetDpiForWindow(window.0));
+            views::layout(window.0, GetDpiForWindow(window.0), page);
+            if let Some((x, y)) = at {
+                SetWindowPos(
+                    window.0,
+                    null_mut(),
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
             }
             ShowWindow(window.0, SW_SHOWNORMAL);
             SetForegroundWindow(window.0);
@@ -416,8 +420,7 @@ impl Panel {
         Ok(Self {
             window,
             page,
-            body,
-            card,
+            view,
             name,
             dropdown,
             species,
@@ -425,21 +428,18 @@ impl Panel {
         })
     }
 
-    fn show_card(&mut self, next: status::Card) {
-        if let Some(previous) = self.card.as_deref_mut() {
-            if *previous != next {
-                *previous = next;
-                unsafe { InvalidateRect(self.body, null(), 0); }
-            }
-        }
-    }
-
-    fn put(&mut self, text: String) {
-        if self.text != text {
+    fn show(&mut self, next: views::View, summary: String) {
+        self.text = summary;
+        if !self.view.same(&next) {
+            *self.view = next;
             unsafe {
-                SetWindowTextW(self.body, wide(&text).as_ptr());
+                RedrawWindow(
+                    self.window.0,
+                    null(),
+                    null_mut(),
+                    RDW_INVALIDATE | RDW_ALLCHILDREN,
+                );
             }
-            self.text = text;
         }
     }
 
@@ -817,9 +817,66 @@ impl App {
     }
 
     fn page(&mut self, page: Page) -> io::Result<()> {
-        self.panel = Some(Panel::new(page, &self.session, self.eevee.is_some())?);
+        self.journal_page = 0;
+        let at = self.panel.take().map(|panel| unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(panel.window.0, &mut r);
+            (r.left, r.top)
+        });
+        self.panel = Some(Panel::new(page, &self.session, self.eevee.is_some(), at)?);
         self.update_panel(Instant::now());
         Ok(())
+    }
+
+    /// Idle portrait for a species. Eevee without its local art uses Sprout only if `fallback`.
+    fn portrait(&mut self, key: &str, fallback: bool) -> Option<Portrait> {
+        if key == EEVEE {
+            if let Some(eevee) = &self.eevee {
+                return Some(eevee.frame(Pose::Idle, 0, 0).into());
+            }
+            if !fallback {
+                return None;
+            }
+        }
+        let art = species_art(
+            &mut self.images,
+            key,
+            &self.session.content,
+            &self.session.store.root,
+            &mut self.session.asset_notices,
+        );
+        Some(art.frame(Pose::Idle, 0, 0).into())
+    }
+
+    fn diary_of_selected(&self) -> Vec<&crate::game::Entry> {
+        self.session
+            .world
+            .diary
+            .iter()
+            .rev()
+            .filter(|e| self.selected.is_none_or(|id| id == e.pet))
+            .collect()
+    }
+
+    fn page_count(&self) -> usize {
+        match self.panel.as_ref().map(|p| p.page) {
+            Some(Page::Journal) => views::journal_pages(
+                &self
+                    .diary_of_selected()
+                    .iter()
+                    .map(|e| e.postcard.is_some())
+                    .collect::<Vec<_>>(),
+            )
+            .len(),
+            Some(Page::Dex) => self
+                .session
+                .content
+                .species
+                .len()
+                .div_ceil(views::DEX_PER_PAGE)
+                .max(1),
+            _ => 1,
+        }
     }
 
     fn first_foot(&self) -> (i32, i32) {
@@ -860,8 +917,11 @@ impl App {
                             (STATUS, "状态"),
                             (HIDE, "显示 / 隐藏"),
                             (FOUND, "找回宠物"),
-                            (SETTINGS, "设置"),
+                            (HOUSE, "小屋"),
+                            (BAG, "背包"),
                             (JOURNAL, "日记"),
+                            (DEX, "图鉴"),
+                            (SETTINGS, "设置"),
                             (EXIT, "退出"),
                         ],
                     ),
@@ -897,6 +957,7 @@ impl App {
                 self.page(Page::Status)?;
             }
         }
+        self.update_panel(Instant::now());
         Ok(())
     }
 
@@ -908,6 +969,16 @@ impl App {
             SETTINGS => self.page(Page::Settings).map_err(sys)?,
             JOURNAL => self.page(Page::Journal).map_err(sys)?,
             HOUSE => self.page(Page::House).map_err(sys)?,
+            BAG => self.page(Page::Bag).map_err(sys)?,
+            THEME => {
+                let next = self
+                    .session
+                    .themes
+                    .next(&self.session.settings.theme)
+                    .id
+                    .clone();
+                self.session.setting(|s| s.theme = next).map_err(sys)?;
+            }
             DEX => self.page(Page::Dex).map_err(sys)?,
             ADOPT => self.page(Page::Adopt).map_err(sys)?,
             CONFIRM => {
@@ -976,14 +1047,28 @@ impl App {
                 } else if self.session.world.packed.is_some() {
                     self.session.notice = self.session.change(World::toggle_pack)?;
                 } else {
-                    let owner = self.panel.as_ref().map_or(self.controller.0, |p| p.window.0);
-                    let route = match menu(owner, &[(1, "草地小径 · 30 分钟 · 种子或圆石"), (2, "林间浅溪 · 40 分钟 · 溪水玻璃石")]) {
-                        1 => Route::Meadow, 2 => Route::Creek, _ => return Ok(()),
+                    let owner = self
+                        .panel
+                        .as_ref()
+                        .map_or(self.controller.0, |p| p.window.0);
+                    let route = match menu(
+                        owner,
+                        &[
+                            (1, "草地小径 · 30 分钟 · 种子或圆石"),
+                            (2, "林间浅溪 · 40 分钟 · 溪水玻璃石"),
+                        ],
+                    ) {
+                        1 => Route::Meadow,
+                        2 => Route::Creek,
+                        _ => return Ok(()),
                     };
-                    self.session.notice = self.session.change(|w,c| {
+                    self.session.notice = self.session.change(|w, c| {
                         w.toggle_pack(c)?;
                         w.planned_route = route;
-                        Ok(format!("已为{}装好一枚树果，宠物会在状态合适时出发。", route.name()))
+                        Ok(format!(
+                            "已为{}装好一枚树果，宠物会在状态合适时出发。",
+                            route.name()
+                        ))
                     })?;
                 }
             }
@@ -1015,17 +1100,12 @@ impl App {
                     self.page(Page::Adopt).map_err(sys)?;
                 }
             }
-            DISPLAY => self.session.change(|world, _| {
-                let available: Vec<_> = ["pebble","seed","river_glass"].into_iter()
-                    .filter(|item| world.quantity(item)>0).collect();
-                if available.is_empty() {
-                    return Err("旅行带回纪念物后，就能摆在小屋里。".into());
-                }
-                let next = world.display_case.as_ref().and_then(|key|
-                    available.iter().position(|&item| item == key)).map_or(0, |i| i+1);
-                world.display_case = available.get(next).map(|item| item.to_string());
-                Ok(())
-            })?,
+            DISPLAY => {
+                let pet = self.selected;
+                self.session.notice = self
+                    .session
+                    .change(|world, content| world.cycle_display(pet, content))?;
+            }
             SCALE => self
                 .session
                 .setting(|s| s.scale = if s.scale >= 4 { 2 } else { s.scale + 1 })
@@ -1079,14 +1159,7 @@ impl App {
                     .map_err(sys)?;
             }
             OLDER => {
-                let entries = self
-                    .session
-                    .world
-                    .diary
-                    .iter()
-                    .filter(|e| self.selected.is_none_or(|id| e.pet == id))
-                    .count();
-                if (self.journal_page + 1) * 12 < entries {
+                if self.journal_page + 1 < self.page_count() {
                     self.journal_page += 1;
                 }
             }
@@ -1287,8 +1360,13 @@ impl App {
                 let area = work_area((x, y)).work;
                 let offset = if x + 50 < area.right - 35 { 50 } else { -50 };
                 let (x, y) = constrain((x + offset, y), area);
-                let mut food = Layer::new((x - props::SIZE / 2, y - props::SIZE)).map_err(|e| e.to_string())?;
-                let prop = if matches!(care, Care::FeedBerry) { Prop::Berry } else { Prop::Bowl };
+                let mut food = Layer::new((x - props::SIZE / 2, y - props::SIZE))
+                    .map_err(|e| e.to_string())?;
+                let prop = if matches!(care, Care::FeedBerry) {
+                    Prop::Berry
+                } else {
+                    Prop::Bowl
+                };
                 food.submit(props::SIZE, props::SIZE, &props::pixels(prop, 0), None)
                     .map_err(|e| e.to_string())?;
                 food.show(true).map_err(|e| e.to_string())?;
@@ -1300,7 +1378,12 @@ impl App {
                     bite: 0,
                     arrived: None,
                 });
-                self.session.notice = if matches!(care, Care::FeedBerry) { "树果放好了，等它走过来。" } else { "口粮盛好了，等它到食盆旁。" }.into();
+                self.session.notice = if matches!(care, Care::FeedBerry) {
+                    "树果放好了，等它走过来。"
+                } else {
+                    "口粮盛好了，等它到食盆旁。"
+                }
+                .into();
             }
             Care::Bath => {
                 self.effect = Some(Effect::Bath {
@@ -1326,14 +1409,24 @@ impl App {
                 care,
                 target,
                 arrived,
-                food, bite,
+                food,
+                bite,
             }) => {
                 if let Some(time) = *arrived {
                     let elapsed = now.saturating_duration_since(time);
                     let next_bite = (elapsed.as_millis() / 400).min(2) as u8;
                     if next_bite != *bite && elapsed < Duration::from_millis(1200) {
-                        let prop = if matches!(care, Care::FeedBerry) { Prop::Berry } else { Prop::Bowl };
-                        food.submit(props::SIZE, props::SIZE, &props::pixels(prop, next_bite), None)?;
+                        let prop = if matches!(care, Care::FeedBerry) {
+                            Prop::Berry
+                        } else {
+                            Prop::Bowl
+                        };
+                        food.submit(
+                            props::SIZE,
+                            props::SIZE,
+                            &props::pixels(prop, next_bite),
+                            None,
+                        )?;
                         *bite = next_bite;
                     }
                     if elapsed >= Duration::from_millis(1200) {
@@ -1415,107 +1508,468 @@ impl App {
             };
             tray.tip(&format!("{TITLE} · {status}"));
         }
-        let Some(panel) = self.panel.as_mut() else {
+        let Some((page, adopt_species)) = self.panel.as_ref().map(|p| (p.page, p.species.clone()))
+        else {
             return;
         };
-        let page = match panel.page {
-            Page::Adopt => "给新朋友起个名字。确认后，它会在桌面出现。".to_owned(),
+        let selected = self
+            .selected
+            .and_then(|id| self.session.world.pet(id).ok())
+            .map(|p| (p.id, p.species.clone()));
+        let imitating = selected
+            .as_ref()
+            .is_some_and(|(id, _)| self.session.is_imitating(*id, now));
+        let pet_portrait = selected.as_ref().and_then(|(_, species)| {
+            let key = if imitating {
+                EEVEE.to_owned()
+            } else {
+                species.clone()
+            };
+            self.portrait(&key, true)
+        });
+        let species_keys: Vec<String> = match page {
+            Page::Adopt => adopt_species,
+            Page::Dex => self.session.content.species.keys().cloned().collect(),
+            _ => Vec::new(),
+        };
+        let portraits: BTreeMap<String, Option<Portrait>> = species_keys
+            .iter()
+            .map(|key| (key.clone(), self.portrait(key, page == Page::Adopt)))
+            .collect();
+        let world = &self.session.world;
+        let content = &self.session.content;
+        let settings = &self.session.settings;
+        let offset = content.utc_offset;
+        let theme = self.session.themes.get(&settings.theme);
+        let pet = self.selected.and_then(|id| world.pet(id).ok());
+        let notice = self.session.notice.clone();
+        let pets = world.pets.len();
+        let region = &theme.region;
+        let pack_label = if world.trip.is_some() {
+            "旅行手记"
+        } else if world.packed.is_some() {
+            "撤回行囊"
+        } else {
+            "准备行囊"
+        };
+        let mut head = views::Head {
+            portrait: pet_portrait.clone(),
+            notice: notice.clone(),
+            ..Default::default()
+        };
+        let journey_line = |t: &crate::game::Trip| {
+            format!(
+                "{} · {} · 约 {} 分钟回家",
+                t.destination.name(),
+                t.stage_name(world.cursor),
+                (t.returns - world.cursor + 59) / 60
+            )
+        };
+        let (body, summary) = match page {
+            Page::Adopt => {
+                head.kicker = format!("{region} · 领养");
+                head.title = "领养新朋友".into();
+                head.line = "给新朋友起个名字。确认后，它会在桌面出现。".into();
+                head.portrait = None;
+                let choices = species_keys
+                    .iter()
+                    .map(|key| {
+                        let s = &content.species[key];
+                        views::Choice {
+                            name: s.name.clone(),
+                            portrait: portraits[key].clone(),
+                            traits: [s.activity, s.sociability, s.appetite],
+                            source: s.source.clone(),
+                        }
+                    })
+                    .collect();
+                (views::Body::Adopt(choices), head.line.clone())
+            }
             Page::Status => match pet {
                 Some(pet) => {
-                    let journey = world.trip.as_ref().filter(|trip| trip.party.contains(&pet.id));
-                    let action = if let Some(trip) = journey { trip.stage_name(world.cursor) } else {
+                    head.notice.clear();
+                    let journey = world
+                        .trip
+                        .as_ref()
+                        .filter(|trip| trip.party.contains(&pet.id));
+                    let action = if let Some(trip) = journey {
+                        trip.stage_name(world.cursor)
+                    } else {
                         match self.effect.as_ref().filter(|effect| effect.id() == pet.id) {
-                            Some(Effect::Feeding { arrived: Some(_), .. }) => "进食",
+                            Some(Effect::Feeding {
+                                arrived: Some(_), ..
+                            }) => "进食",
                             Some(Effect::Feeding { .. }) => "走向食物",
                             Some(Effect::Bath { .. }) => "洗澡",
                             None => pet.activity.label(),
                         }
                     };
-                    let imitating = self.session.is_imitating(pet.id, now);
-                    let species = self.session.content.species.get(&pet.species);
-                    let appearance = if imitating { " · 正在模仿伊布" }
-                        else if species.is_none() || pet.species == EEVEE && self.eevee.is_none() { " · 暂用露芽外观" }
-                        else { "" };
-                    let key = if imitating { EEVEE } else { &pet.species };
-                    let assets = self.eevee.as_ref().filter(|_| key == EEVEE).unwrap_or_else(||
-                        species_art(&mut self.images, key, &self.session.content,
-                            &self.session.store.root, &mut self.session.asset_notices));
-                    let stats = &pet.stats;
-                    let card = status::Card {
-                        name: pet.name.clone(),
-                        species: species.map_or("宠物", |s| &s.name).to_string(),
-                        action: journey.map_or_else(||format!("{action}{appearance}"), |t|
-                            format!("{} · {} · 约 {} 分钟回家", t.destination.name(), action, (t.returns-world.cursor+59)/60)),
-                        journey: journey.map(|t| (t.destination,t.rainy,((world.cursor-t.departed)*100/(t.returns-t.departed)).clamp(0,100) as i32)),
-                        history: format!("健康 {:.0}     亲密 {}     成长 {}", stats.health, pet.bond, pet.experience),
-                        vitals: [stats.satiety, stats.energy, stats.cleanliness, stats.mood].map(|v| v.round() as i32),
-                        response: journey.map_or_else(|| if self.session.notice.is_empty() { &pet.response } else { &self.session.notice }.clone(), |t| t.latest_note(world.cursor, &pet.name, &self.session.content)),
-                        supplies: format!("树果 {}    ·    待清扫 {}    ·    行囊 {}", world.quantity("berry"), world.mess.len(),
-                            if world.packed.is_some() { "已准备" } else { "空" }),
-                        portrait: Some(assets.frame(Pose::Idle, 0, 0).into()),
+                    let species = content.species.get(&pet.species);
+                    let appearance = if imitating {
+                        " · 正在模仿伊布"
+                    } else if species.is_none() || pet.species == EEVEE && self.eevee.is_none() {
+                        " · 暂用露芽外观"
+                    } else {
+                        ""
                     };
-                    let summary = format!("{} · {}\r\n{}\r\n{}\r\n{}\r\n{}",card.name,card.action,
-                        stats.status_lines(),card.history,card.response,card.supplies);
-                    status::actions(panel.window.0, world.packed.is_some(), world.trip.is_some(), self.effect.is_some(), world.pets.len());
-                    panel.show_card(card);
-                    summary
+                    let stats = &pet.stats;
+                    head.kicker = species.map_or("宠物", |s| &s.name).to_string();
+                    head.title = pet.name.clone();
+                    head.line =
+                        journey.map_or_else(|| format!("{action}{appearance}"), journey_line);
+                    head.route = journey.map(|t| (t.destination, t.rainy));
+                    head.progress = journey.map(|t| {
+                        ((world.cursor - t.departed) * 100 / (t.returns - t.departed)).clamp(0, 100)
+                            as i32
+                    });
+                    let status = views::StatusBody {
+                        vitals: [stats.satiety, stats.energy, stats.cleanliness, stats.mood]
+                            .map(|v| v.round() as i32),
+                        history: format!(
+                            "健康 {:.0}  ·  亲密 {}  ·  成长 {}",
+                            stats.health, pet.bond, pet.experience
+                        ),
+                        traits: [pet.active, pet.social, pet.appetite],
+                        mood: views::emotion_word(pet.emotion).into(),
+                        response: journey.map_or_else(
+                            || {
+                                if notice.is_empty() {
+                                    pet.response.clone()
+                                } else {
+                                    notice.clone()
+                                }
+                            },
+                            |t| t.latest_note(world.cursor, &pet.name, content),
+                        ),
+                        supplies: format!(
+                            "树果 {}  ·  待清扫 {}  ·  行囊 {}",
+                            world.quantity("berry"),
+                            world.mess.len(),
+                            if world.packed.is_some() {
+                                "已准备"
+                            } else {
+                                "空"
+                            }
+                        ),
+                    };
+                    let summary = format!(
+                        "{} · {}\r\n{}\r\n{}\r\n{}\r\n{}",
+                        pet.name,
+                        head.line,
+                        stats.status_lines(),
+                        status.history,
+                        status.response,
+                        status.supplies
+                    );
+                    (views::Body::Status(status), summary)
                 }
                 None => {
-                    status::actions(panel.window.0, false, false, false, 0);
                     let message = "从「领养」开始，给第一只宠物起个名字。";
-                    panel.show_card(status::Card { name: "等待领养".into(), response: message.into(), ..Default::default() });
-                    message.into()
+                    head.kicker = region.clone();
+                    head.title = "等待领养".into();
+                    head.notice.clear();
+                    let text = if notice.is_empty() {
+                        message.to_owned()
+                    } else {
+                        notice.clone()
+                    };
+                    (views::Body::Empty(text), message.into())
                 }
             },
-            Page::Settings => {
-                let on = |b| if b { "开" } else { "关" };
-                format!("画面尺寸 {} 倍    活动范围 {} px\r\n专注 {}    全屏免打扰 {}\r\n静音 {}    虚拟天气 {}\r\n桌面最多显示 {} 只    暂停动画 {}\r\n应用免打扰名单 · {}\r\n\r\n个人数据目录\r\n{}",
-                    settings.scale, settings.range, on(settings.focus), on(settings.hide_fullscreen), on(settings.silent),
-                    on(settings.weather), settings.visible_pets, on(settings.paused), settings.hidden_apps.join("、"), self.session.store.root.display())
+            Page::House => {
+                let owner = pet.map_or("宠物", |p| p.name.as_str());
+                let shelf: Vec<_> = content
+                    .souvenirs()
+                    .filter(|(key, _)| world.quantity(key) > 0)
+                    .map(|(key, item)| {
+                        let icon = icons::for_item(if item.icon.is_empty() {
+                            key
+                        } else {
+                            &item.icon
+                        });
+                        (key, icon, item.name.clone(), world.quantity(key))
+                    })
+                    .collect();
+                let featured = world
+                    .display_case
+                    .as_ref()
+                    .and_then(|d| shelf.iter().position(|s| s.0 == d));
+                let furniture = |key: &str| content.furniture.get(key).cloned().unwrap_or_default();
+                head.kicker = format!("{region} · 小屋");
+                head.title = format!("{owner}的小屋");
+                head.line = format!("床 · 食盆 · 玩具 · 盆栽 · 展示柜 {} 件", shelf.len());
+                head.portrait = None;
+                let shown = featured.map_or("空".to_owned(), |i| shelf[i].2.clone());
+                let summary = format!(
+                    "{owner}的小屋\r\n\r\n{}\r\n{}\r\n{}\r\n展示柜 · {shown}",
+                    furniture("bed"),
+                    furniture("bowl"),
+                    furniture("toy")
+                );
+                let note = if !notice.is_empty() {
+                    notice.clone()
+                } else if let Some(i) = featured {
+                    let shelf_note = furniture("shelf");
+                    format!(
+                        "展示柜里摆着{}。{}",
+                        shelf[i].2,
+                        shelf_note.split(" · ").nth(1).unwrap_or("")
+                    )
+                } else {
+                    pet.map_or_else(|| furniture("bed"), |p| p.response.clone())
+                };
+                let house = views::HouseBody {
+                    pet: pet_portrait.clone(),
+                    sleeping: pet.is_some_and(|p| p.activity == Activity::Sleep),
+                    away: pet.is_some_and(|p| world.away(p.id)),
+                    shelf: shelf
+                        .into_iter()
+                        .map(|(_, icon, name, count)| (icon, name, count))
+                        .collect(),
+                    featured,
+                    note,
+                };
+                (views::Body::House(house), summary)
+            }
+            Page::Bag => {
+                let items: Vec<_> = content
+                    .items
+                    .iter()
+                    .map(|(key, item)| views::BagItem {
+                        icon: icons::for_item(if item.icon.is_empty() {
+                            key
+                        } else {
+                            &item.icon
+                        }),
+                        name: item.name.clone(),
+                        count: (key != "kibble").then(|| world.quantity(key)),
+                        note: item.note.clone(),
+                        tag: if world.packed.as_ref() == Some(key) {
+                            "在行囊里".into()
+                        } else if world.display_case.as_ref() == Some(key) {
+                            "展示中".into()
+                        } else {
+                            String::new()
+                        },
+                    })
+                    .collect();
+                let souvenirs: u32 = content
+                    .souvenirs()
+                    .map(|(key, _)| world.quantity(key))
+                    .sum();
+                head.kicker = format!("{region} · 背包");
+                head.title = "背包".into();
+                head.line = format!("树果 {} · 纪念品 {souvenirs} 件", world.quantity("berry"));
+                let line = if let Some(t) = &world.trip {
+                    format!("旅行中 · {}", journey_line(t))
+                } else if world.packed.is_some() {
+                    format!(
+                        "行囊已备好 · {}。状态合适时，它会自己出发。",
+                        world.planned_route.name()
+                    )
+                } else {
+                    "行囊是空的。装一枚树果，宠物会在状态合适时自己出门。".into()
+                };
+                let summary = items
+                    .iter()
+                    .map(|i| {
+                        format!(
+                            "{} {}",
+                            i.name,
+                            i.count.map_or("常备".into(), |c| c.to_string())
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+                (views::Body::Bag { items, line }, summary)
             }
             Page::Journal => {
-                let mut text = world.diary.iter().rev().filter(|e| self.selected.is_none_or(|id| id == e.pet))
-                    .skip(self.journal_page * 12).take(12).map(|entry| {
-                        let date = format!("{} {:02}:{:02}", date_utc(entry.at), entry.at / 3600 % 24, entry.at / 60 % 60);
-                        let count = if entry.count > 1 { format!(" ×{}", entry.count) } else { String::new() };
-                        let card = entry.postcard.as_ref().map_or_else(String::new, |s| format!("\r\n  明信片 · {s}"));
-                        format!("{date} · {}\r\n{}{count}{card}", entry.place, entry.text)
-                    }).collect::<Vec<_>>().join("\r\n\r\n");
-                if self.journal_page == 0 {
-                    if let Some(t) = world.trip.as_ref().filter(|t| self.selected.is_some_and(|id| t.party.contains(&id))) {
-                        text = format!("旅途手记 · {}  /  {}\r\n{} · 距回家约 {} 分钟\r\n\r\n{text}", t.destination.name(),
-                            if t.rainy { "阵雨" } else { "晴" }, t.stage_name(world.cursor), (t.returns-world.cursor+59)/60);
+                let entries = self.diary_of_selected();
+                let pages = views::journal_pages(
+                    &entries
+                        .iter()
+                        .map(|e| e.postcard.is_some())
+                        .collect::<Vec<_>>(),
+                );
+                let index = self.journal_page.min(pages.len() - 1);
+                let notes: Vec<_> = entries[pages[index].clone()]
+                    .iter()
+                    .map(|e| views::Note {
+                        date: crate::clock::date(e.at, offset),
+                        time: crate::clock::time(e.at, offset),
+                        place: e.place.clone(),
+                        text: e.text.clone(),
+                        count: e.count,
+                        postcard: e.postcard.clone(),
+                        important: e.important,
+                    })
+                    .collect();
+                head.kicker = format!("{region} · 日记");
+                head.title = pet.map_or("生活日记".into(), |p| format!("{}的日记", p.name));
+                head.line = match world
+                    .trip
+                    .as_ref()
+                    .filter(|t| self.selected.is_some_and(|id| t.party.contains(&id)))
+                {
+                    Some(t) => format!(
+                        "旅途手记 · {} · {}",
+                        if t.rainy { "阵雨" } else { "晴" },
+                        journey_line(t)
+                    ),
+                    None => format!(
+                        "共 {} 条记录 · 第 {} / {} 页",
+                        entries.len(),
+                        index + 1,
+                        pages.len()
+                    ),
+                };
+                let summary = notes
+                    .iter()
+                    .map(|n| format!("{} {} · {}\r\n{}", n.date, n.time, n.place, n.text))
+                    .collect::<Vec<_>>()
+                    .join("\r\n\r\n");
+                (
+                    views::Body::Journal {
+                        notes,
+                        page: (index, pages.len()),
+                    },
+                    summary,
+                )
+            }
+            Page::Dex => {
+                let total = content.species.len();
+                let found = content
+                    .species
+                    .keys()
+                    .filter(|k| world.dex.contains_key(*k))
+                    .count();
+                let pages = total.div_ceil(views::DEX_PER_PAGE).max(1);
+                let index = self.journal_page.min(pages - 1);
+                let cards: Vec<_> = content
+                    .species
+                    .iter()
+                    .enumerate()
+                    .skip(index * views::DEX_PER_PAGE)
+                    .take(views::DEX_PER_PAGE)
+                    .map(|(i, (key, species))| {
+                        let sighting = world.dex.get(key);
+                        views::DexCard {
+                            number: i + 1,
+                            name: species.name.clone(),
+                            found: match sighting {
+                                Some(e) if e.evolved => views::Found::Evolved,
+                                Some(e) if e.adopted => views::Found::Adopted,
+                                Some(_) => views::Found::Seen,
+                                None => views::Found::Unknown,
+                            },
+                            date: sighting.map_or_else(String::new, |e| {
+                                crate::clock::date(e.first_seen, offset)
+                            }),
+                            place: sighting
+                                .map_or("", |e| if e.place.is_empty() { "—" } else { &e.place })
+                                .to_owned(),
+                            portrait: portraits.get(key).cloned().flatten(),
+                        }
+                    })
+                    .collect();
+                head.kicker = format!("{region} · 图鉴");
+                head.title = "图鉴".into();
+                head.line = format!("已发现 {found} / {total} 种");
+                let summary = cards
+                    .iter()
+                    .map(|c| format!("{} {}", c.name, c.date))
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+                (
+                    views::Body::Dex {
+                        cards,
+                        found,
+                        total,
+                    },
+                    summary,
+                )
+            }
+            Page::Settings => {
+                let on = |b| if b { "开" } else { "关" };
+                head.kicker = format!("{region} · 设置");
+                head.title = "设置".into();
+                head.line = format!("当前主题 · {}", theme.name);
+                let apps = if settings.hidden_apps.is_empty() {
+                    "无".into()
+                } else {
+                    settings.hidden_apps.join("、")
+                };
+                let mut summary = format!(
+                    "画面尺寸 {} 倍    活动范围 {} px\r\n专注 {}    全屏免打扰 {}\r\n静音 {}    虚拟天气 {}\r\n桌面最多显示 {} 只    暂停动画 {}\r\n应用免打扰名单 · {}\r\n\r\n个人数据目录\r\n{}",
+                    settings.scale, settings.range, on(settings.focus), on(settings.hide_fullscreen), on(settings.silent),
+                    on(settings.weather), settings.visible_pets, on(settings.paused), apps, self.session.store.root.display()
+                );
+                for line in &self.session.asset_notices {
+                    summary.push_str("\r\n");
+                    summary.push_str(line);
+                }
+                let body = views::Body::Settings {
+                    apps,
+                    dir: self.session.store.root.display().to_string(),
+                    notices: self.session.asset_notices.clone(),
+                };
+                (body, summary)
+            }
+        };
+        let w = self.panel.as_ref().unwrap().window.0;
+        unsafe {
+            match page {
+                Page::Status => {
+                    views::sync(w, CANCEL, self.effect.is_some(), None);
+                    views::sync(w, NEXT, pets > 1, None);
+                    views::sync(w, PACK, pets > 0, Some(pack_label));
+                }
+                Page::Bag => views::sync(w, PACK, pets > 0, Some(pack_label)),
+                Page::Journal | Page::Dex => {
+                    let (index, total) = match &body {
+                        views::Body::Journal { page, .. } => *page,
+                        _ => (
+                            self.journal_page,
+                            content.species.len().div_ceil(views::DEX_PER_PAGE).max(1),
+                        ),
+                    };
+                    views::sync(w, NEWER, index > 0, None);
+                    views::sync(w, OLDER, index + 1 < total, None);
+                    views::sync(w, NEXT, pets > 1, None);
+                }
+                Page::Settings => {
+                    let on = |b: bool| if b { "开" } else { "关" };
+                    for (id, label) in [
+                        (THEME, format!("地区主题|{}", theme.name)),
+                        (SCALE, format!("画面尺寸|{} 倍", settings.scale)),
+                        (RANGE, format!("活动范围|{} px", settings.range)),
+                        (
+                            VISIBLE,
+                            format!("桌面最多显示|{} 只", settings.visible_pets),
+                        ),
+                        (FOCUS, format!("专注模式|{}", on(settings.focus))),
+                        (
+                            FULLSCREEN,
+                            format!("全屏免打扰|{}", on(settings.hide_fullscreen)),
+                        ),
+                        (SILENT, format!("静音|{}", on(settings.silent))),
+                        (WEATHER, format!("虚拟天气|{}", on(settings.weather))),
+                        (PAUSE, format!("暂停动画|{}", on(settings.paused))),
+                        (BACKUP, "导出备份|导出".to_owned()),
+                    ] {
+                        views::sync(w, id, true, Some(&label));
                     }
                 }
-                if text.is_empty() { text = "还没有日记。".into(); }
-                text
+                _ => {}
             }
-            Page::House => format!("{}的小屋\r\n\r\n{}\r\n{}\r\n展示柜 · {}",
-                pet.map_or("宠物", |p| p.name.as_str()),
-                self.session.content.furniture["bed"], self.session.content.furniture["bowl"],
-                world.display_case.as_ref().and_then(|key| self.session.content.items.get(key)).map_or("空", |item| item.name.as_str())),
-            Page::Dex => self.session.content.species.iter().map(|(id, species)| {
-                let sighting = world.dex.get(id);
-                let status = match sighting {
-                    Some(e) if e.evolved => "已进化",
-                    Some(e) if e.adopted => "已领养",
-                    Some(_) => "见过",
-                    None => "未发现",
-                };
-                format!("{}  ·  {}{}\r\n{}\r\n", species.name, status,
-                    sighting.map_or_else(String::new, |e| format!("  {}", date_utc(e.first_seen))), species.source)
-            }).collect::<Vec<_>>().join("\r\n"),
-        };
-        let mut display = if self.session.notice.is_empty() {
-            page
-        } else {
-            format!("{}\r\n\r\n{page}", self.session.notice)
-        };
-        if panel.page == Page::Settings && !self.session.asset_notices.is_empty() {
-            display.push_str("\r\n\r\n");
-            display.push_str(&self.session.asset_notices.join("\r\n"));
         }
-        panel.put(display);
+        let view = views::View {
+            theme: theme.clone(),
+            page,
+            head,
+            body,
+        };
+        self.panel.as_mut().unwrap().show(view, summary);
     }
 
     fn sync_animals(&mut self, now: Instant) -> io::Result<()> {
@@ -1576,9 +2030,19 @@ impl App {
             } else {
                 &pet.species
             };
-            let assets = self.eevee.as_ref().filter(|_| appearance == EEVEE).unwrap_or_else(||
-                species_art(&mut self.images, appearance, &self.session.content,
-                    &self.session.store.root, &mut self.session.asset_notices));
+            let assets = self
+                .eevee
+                .as_ref()
+                .filter(|_| appearance == EEVEE)
+                .unwrap_or_else(|| {
+                    species_art(
+                        &mut self.images,
+                        appearance,
+                        &self.session.content,
+                        &self.session.store.root,
+                        &mut self.session.asset_notices,
+                    )
+                });
             let effect = self.effect.as_ref().filter(|e| e.id() == pet.id);
             let mut pose = match (self.smoke, effect) {
                 (Some(Smoke::Walk), _) => Pose::Walk,
@@ -1604,11 +2068,17 @@ impl App {
                 settings.scale
             };
             let bath_tick = match effect {
-                Some(Effect::Bath { done, .. }) => Some(bath::tick(done.saturating_duration_since(now))),
+                Some(Effect::Bath { done, .. }) => {
+                    Some(bath::tick(done.saturating_duration_since(now)))
+                }
                 _ => None,
             };
             let lit = bath_tick.map_or(u8::from(now < animal.feedback), |tick| 2 + tick);
-            let direction = if bath_tick.is_some() { 0 } else { animal.direction };
+            let direction = if bath_tick.is_some() {
+                0
+            } else {
+                animal.direction
+            };
             let appearance_changed = animal.appearance != appearance;
             let change = animal.pose != pose
                 || appearance_changed
@@ -1637,7 +2107,12 @@ impl App {
                 let point = bath::window_origin(point, scale, bathing.is_some());
                 let drawn = bathing.as_ref().unwrap_or(frame);
                 let pixels = drawn.draw(scale, lit == 1);
-                animal.layer.submit(drawn.width * scale, drawn.height * scale, &pixels, Some(point))?;
+                animal.layer.submit(
+                    drawn.width * scale,
+                    drawn.height * scale,
+                    &pixels,
+                    Some(point),
+                )?;
                 self.draws += 1;
                 animal.top_left = point;
                 if frame_due || animal.pose != pose || appearance_changed || !animal.visible {
@@ -1675,11 +2150,22 @@ impl App {
         if show_mess {
             let area = work_area(foot).work;
             for (index, id) in self.session.world.mess.iter().enumerate() {
-                let (x, y) = constrain((foot.0 - 120 - index as i32 * (props::SIZE + 4), area.bottom - props::SIZE), area);
+                let (x, y) = constrain(
+                    (
+                        foot.0 - 120 - index as i32 * (props::SIZE + 4),
+                        area.bottom - props::SIZE,
+                    ),
+                    area,
+                );
                 match self.mess.entry(*id) {
                     std::collections::btree_map::Entry::Vacant(entry) => {
                         let mut mess = Layer::new((x, y))?;
-                        mess.submit(props::SIZE, props::SIZE, &props::pixels(Prop::Dropping, 0), None)?;
+                        mess.submit(
+                            props::SIZE,
+                            props::SIZE,
+                            &props::pixels(Prop::Dropping, 0),
+                            None,
+                        )?;
                         mess.show(true)?;
                         entry.insert(mess);
                     }
@@ -1813,7 +2299,10 @@ mod tests {
             for _ in 0..(right - left + 3) / 4 {
                 app.motion(now)?;
             }
-            assert_eq!(app.animals[&id].foot.0, endpoint, "walk the full return leg");
+            assert_eq!(
+                app.animals[&id].foot.0, endpoint,
+                "walk the full return leg"
+            );
         }
         app.session.settings.range = old_range;
         app.smoke = Some(Smoke::Static);
@@ -1831,12 +2320,16 @@ mod tests {
         app.images.clear();
         app.command(STATUS)?;
         let panel = app.panel.as_ref().unwrap();
-        let card = panel.card.as_deref().unwrap();
-        assert_eq!(card.name, app.session.world.pet(id).unwrap().name);
-        assert!(card.portrait.is_some());
-        for &(command, _) in status::ACTIONS {
-            assert!(!unsafe { GetDlgItem(panel.window.0, command as i32) }.is_null());
+        assert!(matches!(panel.view.body, views::Body::Status(_)));
+        assert_eq!(
+            panel.view.head.title,
+            app.session.world.pet(id).unwrap().name
+        );
+        assert!(panel.view.head.portrait.is_some());
+        for button in views::buttons(Page::Status, true) {
+            assert!(!unsafe { GetDlgItem(panel.window.0, button.id as i32) }.is_null());
         }
+        every_page_paints_in_every_theme(&mut app)?;
         app.command(FEED)?;
         assert_eq!(app.session.world.quantity("berry"), 3);
         app.command(CANCEL)?;
@@ -1859,7 +2352,10 @@ mod tests {
         app.command(CANCEL)?;
         app.sync_animals(Instant::now())?;
         assert!(app.animals[&id].painted_feedback < 2);
-        assert_eq!(app.session.world.pet(id).unwrap().stats.cleanliness, cleanliness);
+        assert_eq!(
+            app.session.world.pet(id).unwrap().stats.cleanliness,
+            cleanliness
+        );
         app.command(BATH)?;
         app.advance_effect(Instant::now() + Duration::from_secs(3))?;
         assert!(app.session.world.pet(id).unwrap().stats.cleanliness > 90.0);
@@ -1874,6 +2370,42 @@ mod tests {
         assert_eq!(reloaded.world.pet(id).unwrap().name, "测试伊布");
         assert_eq!(reloaded.world.quantity("berry"), 2);
         ditto_play_flow()?;
+        Ok(())
+    }
+
+    fn every_page_paints_in_every_theme(app: &mut App) -> io::Result<()> {
+        let at = unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(app.panel.as_ref().unwrap().window.0, &mut r);
+            (r.left, r.top)
+        };
+        for _ in 0..app.session.themes.list.len() {
+            for command in [HOUSE, BAG, JOURNAL, DEX, SETTINGS, ADOPT, STATUS] {
+                app.command(command)?;
+                let panel = app.panel.as_ref().unwrap();
+                unsafe {
+                    RedrawWindow(
+                        panel.window.0,
+                        null(),
+                        null_mut(),
+                        RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+                    );
+                    let mut r: RECT = std::mem::zeroed();
+                    GetWindowRect(panel.window.0, &mut r);
+                    assert_eq!(
+                        (r.left, r.top),
+                        at,
+                        "switching tabs keeps the window in place"
+                    );
+                }
+                app.command(OLDER)?;
+                app.command(NEWER)?;
+            }
+            app.command(THEME)?;
+        }
+        assert_eq!(app.session.settings.theme, crate::theme::DEFAULT);
+        app.command(DISPLAY)?;
+        assert!(app.session.notice.contains("纪念品"));
         Ok(())
     }
 
@@ -1976,24 +2508,6 @@ mod tests {
 impl Drop for App {
     fn drop(&mut self) {
         self.tray = None;
-    }
-}
-
-fn date_utc(timestamp: i64) -> String {
-    use windows_sys::Win32::{
-        Foundation::{FILETIME, SYSTEMTIME},
-        System::Time::FileTimeToSystemTime,
-    };
-    let ticks = (timestamp.max(0) as u64 + 11_644_473_600) * 10_000_000;
-    let file = FILETIME {
-        dwLowDateTime: ticks as u32,
-        dwHighDateTime: (ticks >> 32) as u32,
-    };
-    let mut date: SYSTEMTIME = unsafe { std::mem::zeroed() };
-    if unsafe { FileTimeToSystemTime(&file, &mut date) } != 0 {
-        format!("{:04}-{:02}-{:02} UTC", date.wYear, date.wMonth, date.wDay)
-    } else {
-        timestamp.to_string()
     }
 }
 
@@ -2188,4 +2702,89 @@ fn constrain(foot: (i32, i32), area: RECT) -> (i32, i32) {
         foot.0.clamp(area.left + margin, area.right - margin),
         foot.1.clamp(area.top + headroom, area.bottom - 2),
     )
+}
+
+/// Renders every panel page in every theme to `out/<theme>-<page>.bmp` using a demo save in a
+/// throwaway data directory. Runs on a private desktop so nothing appears on screen.
+pub(crate) fn preview(out: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(out)?;
+    let data = std::env::temp_dir().join(format!("pokelife-preview-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data)?;
+    let result = (|| -> io::Result<()> {
+        let _desktop = TestDesktop::enter()?;
+        unsafe {
+            if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == 0 {
+                SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
+            }
+        }
+        register()?;
+        ACTIVE.set(true);
+        let eevee_dir = asset_root()?.join(EEVEE);
+        let mut session = Session::open(Store::open(&data)?)?;
+        let start = storage::now() - 6 * 3600;
+        session.world = World::new(start);
+        let first = if AnimationSet::load(&eevee_dir).is_ok() {
+            EEVEE
+        } else {
+            "sprout"
+        };
+        let (content, world) = (&session.content, &mut session.world);
+        let pet = world
+            .adopt("毛毛", first, content)
+            .map_err(io::Error::other)?;
+        world
+            .adopt("露露", "sprout", content)
+            .map_err(io::Error::other)?;
+        let _ = world.care(pet, Care::FeedBerry, content);
+        let _ = world.care(pet, Care::Bath, content);
+        for route in [Route::Meadow, Route::Creek] {
+            world.toggle_pack(content).map_err(io::Error::other)?;
+            world.planned_route = route;
+            let mut at = world.cursor;
+            while world.trip.is_none() && at < start + 12 * 3600 {
+                at += 60;
+                world.advance(at, content, true, false, TRAVEL_SECONDS, None);
+            }
+            if let Some(trip) = &world.trip {
+                let back = trip.returns + 60;
+                world.advance(back, content, true, false, TRAVEL_SECONDS, None);
+            }
+            world.next_trip = world.cursor;
+        }
+        *world.inventory.entry("pebble".into()).or_default() += 1;
+        let _ = world.cycle_display(Some(pet), content);
+        let _ = world.care(pet, Care::Pet, content);
+        let controller = control_window(TITLE, WS_OVERLAPPED, 1, 1)?;
+        let mut app = App::start(controller, session, Some(Smoke::Static), &eevee_dir)?;
+        let pages = [
+            (STATUS, "1-status"),
+            (HOUSE, "2-house"),
+            (BAG, "3-bag"),
+            (JOURNAL, "4-journal"),
+            (DEX, "5-dex"),
+            (SETTINGS, "6-settings"),
+            (ADOPT, "7-adopt"),
+        ];
+        for _ in 0..app.session.themes.list.len() {
+            let theme = app.session.settings.theme.clone();
+            for (command, name) in pages {
+                app.command(command)?;
+                app.session.notice.clear();
+                app.update_panel(Instant::now());
+                let panel = app.panel.as_ref().unwrap();
+                if let Some((w, h, pixels)) = unsafe { views::capture(panel.window.0) } {
+                    std::fs::write(
+                        out.join(format!("{theme}-{name}.bmp")),
+                        views::bmp(w, h, &pixels),
+                    )?;
+                }
+            }
+            app.command(THEME)?;
+        }
+        println!("{}", out.display());
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&data);
+    result
 }

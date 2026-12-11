@@ -2,6 +2,7 @@ use crate::{
     content::Content,
     game::World,
     storage::{Settings, Store},
+    theme::Themes,
 };
 use std::{
     collections::BTreeMap,
@@ -18,6 +19,7 @@ pub(crate) struct Session {
     pub world: World,
     pub settings: Settings,
     pub content: Content,
+    pub themes: Themes,
     pub notice: String,
     pub asset_notices: Vec<String>,
     imitations: BTreeMap<u64, Instant>,
@@ -27,7 +29,9 @@ impl Session {
     pub fn open(store: Store) -> io::Result<Self> {
         let (world, recovered) = store.load()?;
         let settings = store.settings()?;
-        let (content, warnings) = Content::with_packs(&store.root.join("packs"));
+        let (mut content, warnings) = Content::with_packs(&store.root.join("packs"));
+        content.utc_offset = crate::clock::local_offset();
+        let (themes, theme_warnings) = Themes::with_user(&store.root.join("themes"));
         let notice = if recovered {
             "已恢复上一次有效的存档。".to_owned()
         } else {
@@ -37,6 +41,7 @@ impl Session {
             .into_iter()
             .map(|warning| format!("资源包未加载：{warning}"))
             .collect::<Vec<_>>();
+        asset_notices.extend(theme_warnings);
         if world
             .pets
             .iter()
@@ -49,6 +54,7 @@ impl Session {
             world,
             settings,
             content,
+            themes,
             notice,
             asset_notices,
             imitations: BTreeMap::new(),
@@ -154,7 +160,9 @@ impl Session {
             if critical || offline {
                 self.store.save(&updated)?;
             }
-            if self.world.trip.as_ref().map(|trip| trip.id) != updated.trip.as_ref().map(|trip| trip.id) {
+            if self.world.trip.as_ref().map(|trip| trip.id)
+                != updated.trip.as_ref().map(|trip| trip.id)
+            {
                 self.notice.clear();
             }
             self.world = updated;

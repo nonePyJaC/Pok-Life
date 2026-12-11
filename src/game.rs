@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 const OFFLINE_LIMIT: i64 = 8 * 3600;
 const MAX_PETS: usize = 8;
 const MAX_MESS: usize = 5;
+#[cfg(any(windows, test))]
+const MAX_NOTES: usize = 400;
 pub(crate) const SAVE_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -189,6 +191,8 @@ impl Trip {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub(crate) struct Dex {
     pub first_seen: i64,
+    #[serde(default)]
+    pub place: String,
     pub adopted: bool,
     pub evolved: bool,
 }
@@ -301,6 +305,7 @@ impl World {
             .entry(species.into())
             .or_insert(Dex {
                 first_seen: self.cursor,
+                place: "桌面".into(),
                 ..Dex::default()
             })
             .adopted = true;
@@ -432,6 +437,7 @@ impl World {
                 pet.response = format!("成长为了{target}！");
                 let dex = self.dex.entry(rule.into.clone()).or_insert(Dex {
                     first_seen: self.cursor,
+                    place: "进化".into(),
                     ..Dex::default()
                 });
                 dex.evolved = true;
@@ -460,6 +466,29 @@ impl World {
         *self.inventory.entry(key.clone()).or_default() -= 1;
         self.packed = Some(key.clone());
         Ok("行囊已备好，宠物会在体力和心情合适时出发。".into())
+    }
+
+    /// Puts the next owned souvenir in the display case and lets the pet remember it.
+    pub fn cycle_display(&mut self, pet: Option<u64>, content: &Content) -> Result<String, String> {
+        let owned: Vec<_> = content
+            .souvenirs()
+            .filter(|(key, _)| self.quantity(key) > 0)
+            .map(|(key, _)| key.clone())
+            .collect();
+        if owned.is_empty() {
+            return Err("旅行带回纪念品后，就能摆进小屋的展示柜。".into());
+        }
+        let next = self
+            .display_case
+            .as_ref()
+            .and_then(|key| owned.iter().position(|item| item == key))
+            .map_or(0, |i| (i + 1) % owned.len());
+        let name = content.items[&owned[next]].name.clone();
+        self.display_case = Some(owned[next].clone());
+        if let Some(id) = pet.filter(|id| self.pet(*id).is_ok() && !self.away(*id)) {
+            self.record(content, id, "memory", &name, false, None, self.cursor);
+        }
+        Ok(format!("展示柜里摆上了{name}。"))
     }
 
     pub fn clear_mess(&mut self, id: u64) -> bool {
@@ -644,6 +673,7 @@ impl World {
             if stage == 1 && trip.destination == Route::Meadow {
                 self.dex.entry("sprout".into()).or_insert(Dex {
                     first_seen: trip.checkpoint(stage),
+                    place: trip.destination.name().into(),
                     ..Dex::default()
                 });
             }
@@ -733,7 +763,8 @@ impl World {
                 !e.important
                     && e.pet == id
                     && e.kind == kind
-                    && at.div_euclid(86400) == e.at.div_euclid(86400)
+                    && crate::clock::day(at, content.utc_offset)
+                        == crate::clock::day(e.at, content.utc_offset)
             }) {
                 e.count = e.count.saturating_add(1);
                 return;
@@ -752,6 +783,19 @@ impl World {
         });
         if self.diary.iter().filter(|e| !e.important).count() > 100 {
             if let Some(index) = self.diary.iter().position(|e| !e.important) {
+                self.diary.remove(index);
+            }
+        }
+        // Milestones stay forever; other important notes (trip stages, postcards) are capped.
+        let keep = |e: &Entry| matches!(e.kind.as_str(), "adopt" | "evolve");
+        let excess = self
+            .diary
+            .iter()
+            .filter(|e| e.important && !keep(e))
+            .count()
+            .saturating_sub(MAX_NOTES);
+        for _ in 0..excess {
+            if let Some(index) = self.diary.iter().position(|e| e.important && !keep(e)) {
                 self.diary.remove(index);
             }
         }

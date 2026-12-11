@@ -455,11 +455,68 @@ fn player_content_uses_event_time_and_the_selected_pet() {
     assert!(pet.stats.status_lines().contains("清洁 76    心情 74"));
     for name in ["毛毛", "小百"] {
         let note = content.entry("adopt", name, "桌面", 3660);
-        assert_eq!(note, format!("{name} 在 01:01 UTC 第一次踏上桌面。"));
+        assert_eq!(note, format!("{name} 在 01:01 第一次踏上桌面。"));
         let card = content.entry("postcard_sunny", name, "南边草地", 3660);
         assert!(card.starts_with("草地来信 · 晴天\n"));
         assert!(card.contains("南边草地") && card.ends_with(name));
+        let creek = content.entry("postcard_creek", name, "林间浅溪", 3660);
+        assert!(creek.starts_with("浅溪来信 · 水底的光\n") && !creek.contains("\\n"));
     }
+    let mut local = Content::default();
+    local.utc_offset = 8 * 3600;
+    assert_eq!(
+        local.entry("adopt", "毛毛", "桌面", 3660),
+        "毛毛 在 09:01 第一次踏上桌面。"
+    );
+}
+
+#[test]
+fn diary_groups_by_local_day_and_souvenirs_trigger_memories() {
+    let (mut content, mut world, id) = family();
+    content.utc_offset = 8 * 3600;
+    // 15:30 and 16:30 UTC fall on the same UTC day but on two local days in UTC+8.
+    let base = 20_000 * 86_400;
+    for at in [base + 15 * 3600 + 1800, base + 16 * 3600 + 1800] {
+        world.cursor = at;
+        world.pets[0].stats.satiety = 10.0;
+        world.care(id, Care::FeedKibble, &content).unwrap();
+    }
+    assert_eq!(world.diary.iter().filter(|e| e.kind == "feed").count(), 2);
+    assert!(world.cycle_display(Some(id), &content).is_err());
+    *world.inventory.entry("pebble".into()).or_default() += 1;
+    *world.inventory.entry("river_glass".into()).or_default() += 1;
+    let first = world.cycle_display(Some(id), &content).unwrap();
+    let second = world.cycle_display(Some(id), &content).unwrap();
+    assert_ne!(first, second);
+    assert_ne!(world.cycle_display(Some(id), &content).unwrap(), second);
+    let memories = world
+        .diary
+        .iter()
+        .filter(|e| e.kind == "memory")
+        .collect::<Vec<_>>();
+    assert_eq!(memories.len(), 1, "same-day memories merge");
+    assert_eq!(memories[0].count, 3);
+    for _ in 0..450 {
+        world.cursor += 60;
+        world.diary.push(crate::game::Entry {
+            pet: id,
+            at: world.cursor,
+            kind: "trip".into(),
+            place: String::new(),
+            text: String::new(),
+            count: 1,
+            important: true,
+            postcard: None,
+        });
+    }
+    world.cycle_display(Some(id), &content).unwrap();
+    world.cursor += 86_400;
+    world.cycle_display(Some(id), &content).unwrap();
+    assert!(world.diary.iter().filter(|e| e.kind == "trip").count() <= 400);
+    assert!(
+        world.diary.iter().any(|e| e.kind == "adopt"),
+        "milestones stay"
+    );
 }
 
 #[test]

@@ -24,6 +24,12 @@ pub(crate) struct Item {
     pub name: String,
     pub meal: Option<u8>,
     pub travel: bool,
+    #[serde(default)]
+    pub souvenir: bool,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub note: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -53,6 +59,9 @@ pub(crate) struct Content {
     pub rates: Rates,
     pub journal: BTreeMap<String, String>,
     pub furniture: BTreeMap<String, String>,
+    /// Seconds east of UTC, set by the session. Tests keep UTC for stable text.
+    #[serde(skip)]
+    pub utc_offset: i64,
 }
 
 impl Default for Content {
@@ -137,6 +146,11 @@ impl Content {
         (content, warnings)
     }
 
+    /// Items the player can put on the house shelf, in display order.
+    pub fn souvenirs(&self) -> impl Iterator<Item = (&String, &Item)> {
+        self.items.iter().filter(|(_, item)| item.souvenir)
+    }
+
     pub fn entry(&self, key: &str, name: &str, place: &str, at: i64) -> String {
         let template = self
             .journal
@@ -154,9 +168,8 @@ impl Content {
                             output.push_str(name);
                         }
                         "time}" => {
-                            let minutes = at.rem_euclid(86_400) / 60;
                             output.push_str(prefix);
-                            output.push_str(&format!("{:02}:{:02} UTC", minutes / 60, minutes % 60));
+                            output.push_str(&crate::clock::time(at, self.utc_offset));
                         }
                         "place}" => {
                             output.push_str(prefix);

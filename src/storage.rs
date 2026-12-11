@@ -26,6 +26,7 @@ pub(crate) struct Settings {
     pub hidden_apps: Vec<String>,
     pub visible_pets: usize,
     pub position: Option<(i32, i32)>,
+    pub theme: String,
 }
 
 #[cfg(any(windows, test))]
@@ -43,6 +44,7 @@ impl Default for Settings {
             hidden_apps: Vec::new(),
             visible_pets: 2,
             position: None,
+            theme: crate::theme::DEFAULT.into(),
         }
     }
 }
