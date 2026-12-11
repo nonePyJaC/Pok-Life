@@ -1354,6 +1354,43 @@ impl App {
         self.care_for(id, care, false)
     }
 
+    fn greet_neighbors(&mut self, now: Instant) -> Result<(), String> {
+        let settings = &self.session.settings;
+        if self.smoke.is_some() || settings.focus || settings.hidden || settings.paused {
+            return Ok(());
+        }
+        let neighbors: Vec<_> = self
+            .animals
+            .iter()
+            .filter(|(id, a)| {
+                a.visible
+                    && a.explorer.can_greet()
+                    && self.effect.as_ref().is_none_or(|e| e.id() != **id)
+                    && self.drag.as_ref().is_none_or(|d| d.id != **id)
+                    && self.gesture.as_ref().is_none_or(|g| g.id != **id)
+                    && self.session.world.ready_to_greet(**id)
+            })
+            .map(|(id, a)| (*id, a.foot))
+            .collect();
+        for (i, (a, at)) in neighbors.iter().enumerate() {
+            if let Some((b, other)) = neighbors[i + 1..]
+                .iter()
+                .find(|(_, p)| (p.0 - at.0).abs() <= 66 && (p.1 - at.1).abs() <= 26)
+            {
+                self.session.change(|w, c| w.greet(*a, *b, c))?;
+                for (id, right) in [(*a, at.0 <= other.0), (*b, at.0 > other.0)] {
+                    let pet = self.animals.get_mut(&id).unwrap();
+                    pet.direction = if right { 2 } else { 6 };
+                    pet.next_frame = now;
+                    pet.feedback = now + Duration::from_millis(900);
+                    pet.explorer.interrupt(now);
+                }
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn seek_food(&mut self) -> Result<(), String> {
         if Instant::now() < self.next_food_check
             || self.smoke.is_some()
@@ -1753,7 +1790,12 @@ impl App {
                 let furniture = |key: &str| content.furniture.get(key).cloned().unwrap_or_default();
                 head.kicker = format!("{region} · 小屋");
                 head.title = format!("{owner}的小屋");
-                head.line = format!("床 · 食盆 · 玩具 · 盆栽 · 展示柜 {} 件", shelf.len());
+                head.line =
+                    if let Some((name, affinity)) = pet.and_then(|p| world.closest_friend(p.id)) {
+                        format!("好朋友 · {name}   友情 {affinity}/100")
+                    } else {
+                        format!("床 · 食盆 · 玩具 · 盆栽 · 展示柜 {} 件", shelf.len())
+                    };
                 head.portrait = None;
                 let shown = featured.map_or("空".to_owned(), |i| shelf[i].2.clone());
                 let summary = format!(
@@ -2563,6 +2605,7 @@ mod tests {
         assert!(reloaded.settings.hidden);
         assert_eq!(reloaded.world.pet(id).unwrap().name, "测试伊布");
         assert_eq!(reloaded.world.quantity("berry"), 2);
+        neighbors_meet_on_the_desktop()?;
         ditto_play_flow()?;
         Ok(())
     }
@@ -2615,6 +2658,46 @@ mod tests {
         app.inputs()?;
         assert!(app.panel.is_none());
         Ok(app.selected.unwrap())
+    }
+
+    fn neighbors_meet_on_the_desktop() -> io::Result<()> {
+        let temp = crate::regression::Temp::new();
+        let mut session = Session::open(Store::open(&temp.0)?)?;
+        let a = session
+            .change(|w, c| w.adopt("阿叶", "sprout", c))
+            .map_err(io::Error::other)?;
+        let b = session
+            .change(|w, c| w.adopt("团团", "sprout", c))
+            .map_err(io::Error::other)?;
+        let mut app = App::start(
+            control_window(TITLE, WS_OVERLAPPED, 1, 1)?,
+            session,
+            Some(Smoke::Static),
+            &temp.0,
+        )?;
+        let now = Instant::now();
+        app.sync_animals(now)?;
+        app.smoke = None;
+        let foot = app.animals[&a].foot;
+        app.animals.get_mut(&b).unwrap().foot = (foot.0 + 40, foot.1 - 160);
+        app.greet_neighbors(now).map_err(io::Error::other)?;
+        assert!(app.session.world.closest_friend(a).is_none());
+        app.animals.get_mut(&b).unwrap().foot = (foot.0 + 40, foot.1);
+        app.greet_neighbors(now).map_err(io::Error::other)?;
+        assert_eq!(app.session.world.closest_friend(a), Some(("团团", 1)));
+        assert!(app
+            .session
+            .world
+            .diary
+            .iter()
+            .any(|e| e.pet == a && e.text.contains("团团")));
+        app.greet_neighbors(now).map_err(io::Error::other)?;
+        assert_eq!(app.session.world.closest_friend(b), Some(("阿叶", 1)));
+        drop(app);
+        let replay = Session::open(Store::open(&temp.0)?)?;
+        assert!(!replay.world.ready_to_greet(a));
+        assert_eq!(replay.world.closest_friend(a), Some(("团团", 1)));
+        Ok(())
     }
 
     fn ditto_play_flow() -> io::Result<()> {
@@ -2793,6 +2876,9 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
                     TRAVEL_SECONDS,
                     app.effect.as_ref().map(Effect::id),
                 )?;
+            }
+            if let Err(reason) = app.greet_neighbors(now) {
+                app.session.notice = reason;
             }
             if let Err(reason) = app.seek_food() {
                 app.session.notice = reason;

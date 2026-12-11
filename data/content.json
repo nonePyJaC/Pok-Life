@@ -36,6 +36,8 @@
     "trip":"{name} 在 {time} 从{place}回到家，打开了装着纪念品的行囊。",
     "postcard_sunny":"草地来信 · 晴天\n今天去{place}，阳光暖暖的。下次还想来。——{name}",
     "postcard_rain":"草地来信 · 雨天\n{place} 下了阵雨，我躲在一片大叶子底下。——{name}",
+    "first_greeting":"{name} 第一次在桌面上遇见{place}，凑过去碰了碰鼻尖。",
+    "greeting":"{name} 看见老朋友{place}，停下来打了个招呼。",
     "meet":"{name} 在{place}碰见了新朋友。",
     "evolve":"{name} 在陪伴中成长为了{place}。",
     "memory":"{name} 盯着展示柜里的{place}看了好一会儿，像是想起了那次旅途。"

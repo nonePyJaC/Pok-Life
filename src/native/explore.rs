@@ -174,6 +174,10 @@ impl Explorer {
         ) || matches!(self.phase,Phase::Watch{offset,stroll_to,..} if offset!=stroll_to)
     }
 
+    pub(super) fn can_greet(&self) -> bool {
+        matches!(self.phase, Phase::Rest(_) | Phase::Stroll(_))
+    }
+
     pub(super) fn seeking(&self) -> bool {
         matches!(
             self.phase,
@@ -193,7 +197,7 @@ impl Explorer {
         match self.phase {
             Phase::Rest(_) => ("停下来张望", Pose::Idle),
             Phase::Stroll(_) => ("探索桌面", Pose::Walk),
-            Phase::Jump { .. } => ("跳跃中", Pose::Walk),
+            Phase::Jump { .. } => ("跳跃中", Pose::Hop),
             Phase::Watch {
                 offset, stroll_to, ..
             } if offset != stroll_to => ("沿着窗沿散步", Pose::Walk),

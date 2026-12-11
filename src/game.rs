@@ -92,6 +92,8 @@ pub(crate) struct Pet {
     pub activity: Activity,
     pub until: i64,
     pub last_pet: i64,
+    #[serde(default)]
+    pub last_greeting: Option<i64>,
     pub experience: u32,
     pub response: String,
 }
@@ -305,6 +307,7 @@ impl World {
             activity: Activity::Idle,
             until: self.cursor + 2,
             last_pet: 0,
+            last_greeting: None,
             response: if species == "ditto" {
                 format!("{name} 已加入你的桌面。")
             } else {
@@ -461,6 +464,55 @@ impl World {
         self.inventory.get(key).copied().unwrap_or(0)
     }
 
+    pub fn ready_to_greet(&self, id: u64) -> bool {
+        !self.away(id)
+            && self.pet(id).is_ok_and(|p| {
+                matches!(p.activity, Activity::Idle | Activity::Walk)
+                    && p.stats.energy >= 35.0
+                    && p.stats.satiety >= 30.0
+                    && p.last_greeting
+                        .is_none_or(|last| self.cursor.saturating_sub(last) >= 180)
+            })
+    }
+
+    pub fn greet(&mut self, a: u64, b: u64, content: &Content) -> Result<(), String> {
+        if a == b || !self.ready_to_greet(a) || !self.ready_to_greet(b) {
+            return Err("现在不方便打招呼。".into());
+        }
+        let key = format!("{}:{}", a.min(b), a.max(b));
+        let affinity = self.relationships.entry(key).or_default();
+        let first = *affinity == 0;
+        *affinity = affinity.saturating_add(if first { 1 } else { 2 }).min(100);
+        let kind = if first { "first_greeting" } else { "greeting" };
+        for (id, other) in [(a, b), (b, a)] {
+            let name = self.pet(other)?.name.clone();
+            let pet = self.pets.iter_mut().find(|p| p.id == id).unwrap();
+            pet.last_greeting = Some(self.cursor);
+            pet.stats.social = (pet.stats.social - 8.0).max(0.0);
+            pet.stats.mood = (pet.stats.mood + 2.0).min(100.0);
+            pet.experience = pet.experience.saturating_add(1);
+            pet.response = format!("和{name}碰了碰鼻尖。");
+            self.record(content, id, kind, &name, first, None, self.cursor);
+            self.evolve(id, content);
+        }
+        Ok(())
+    }
+
+    pub fn closest_friend(&self, id: u64) -> Option<(&str, u8)> {
+        self.pets
+            .iter()
+            .filter(|p| p.id != id)
+            .filter_map(|p| {
+                let key = format!("{}:{}", id.min(p.id), id.max(p.id));
+                self.relationships
+                    .get(&key)
+                    .copied()
+                    .filter(|v| *v > 0)
+                    .map(|v| (p.name.as_str(), v))
+            })
+            .max_by_key(|(_, v)| *v)
+    }
+
     pub fn can_forage(&self, content: &Content) -> bool {
         self.quantity("berry") == 0
             && self.packed.is_none()
@@ -551,7 +603,6 @@ impl World {
         let mut critical = self.settle_trip(to, content);
         let rates = &content.rates;
         let mut deposits = 0;
-        let mut meetings = Vec::new();
         for pet in &mut self.pets {
             // Travel time counts as light activity and regular needs continue.
             let hours = elapsed as f64 / 3600.0;
@@ -628,9 +679,6 @@ impl World {
                 if stats.satiety < 25.0 + f64::from(pet.appetite) / 10.0 {
                     pet.response = "饿了，正在留意哪里有食物。".into();
                 }
-                if !offline && pet.activity == Activity::Walk {
-                    meetings.push(pet.id);
-                }
             }
         }
         for _ in 0..deposits.min(MAX_MESS - self.mess.len()) {
@@ -639,17 +687,6 @@ impl World {
             critical = true;
         }
         self.environmental_cleanliness = (100 - self.mess.len() * 12) as u8;
-        if let [a, b, ..] = meetings.as_slice() {
-            let key = format!("{}:{}", a.min(b), a.max(b));
-            let affinity = self.relationships.entry(key).or_default();
-            if *affinity == 0 {
-                *affinity = 1;
-                for id in [*a, *b] {
-                    self.record(content, id, "meet", "桌面", true, None, to);
-                }
-                critical = true;
-            }
-        }
         if !offline && self.trip.is_none() && self.packed.is_some() && to >= self.next_trip {
             let party = self
                 .pets
@@ -660,7 +697,8 @@ impl World {
                         && p.stats.energy >= 57.0
                         && p.stats.health >= 65.0
                         && p.stats.satiety >= 42.0
-                        && mix(to as u64 ^ p.id) % 100 < u64::from(p.active) + 8
+                        && mix(to as u64 ^ p.id) % 100
+                            < (u64::from(p.active) + u64::from(p.curiosity())) / 2 + 8
                 })
                 .take(2)
                 .map(|p| p.id)
@@ -794,6 +832,7 @@ impl World {
                 !e.important
                     && e.pet == id
                     && e.kind == kind
+                    && (kind != "greeting" || e.place == place)
                     && crate::clock::day(at, content.utc_offset)
                         == crate::clock::day(e.at, content.utc_offset)
             }) {
