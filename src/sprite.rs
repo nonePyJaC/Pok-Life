@@ -1,4 +1,6 @@
 #[cfg(any(windows, test))]
+pub(crate) mod props;
+#[cfg(any(windows, test))]
 pub(crate) mod bath;
 
 use std::{collections::BTreeMap, fs, io, path::Path};

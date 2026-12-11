@@ -14,6 +14,7 @@ pub(super) struct Card {
     pub name: String,
     pub species: String,
     pub action: String,
+    pub journey: Option<(Route, bool, i32)>,
     pub response: String,
     pub vitals: [i32; 4],
     pub history: String,
@@ -53,7 +54,7 @@ pub(super) const ACTIONS: &[(usize, &str)] = &[
     (ADOPT, "领养"),
 ];
 
-pub(super) fn actions(w: HWND, packed: bool, caring: bool, pets: usize) {
+pub(super) fn actions(w: HWND, packed: bool, travelling: bool, caring: bool, pets: usize) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
     unsafe {
         for (id, enabled) in [(CANCEL, caring), (NEXT, pets > 1), (PACK, pets > 0)] {
@@ -63,7 +64,9 @@ pub(super) fn actions(w: HWND, packed: bool, caring: bool, pets: usize) {
             }
         }
         let pack = GetDlgItem(w, PACK as i32);
-        let label = if packed {
+        let label = if travelling {
+            "旅行手记"
+        } else if packed {
             "撤回行囊"
         } else {
             "准备行囊"
@@ -307,6 +310,51 @@ impl Paint {
     unsafe fn card(&self, c: &Card) {
         self.fill(rect(0, 0, WIDTH, HEADER_HEIGHT), PAPER);
         self.landscape();
+        if let Some((route, rainy, _)) = c.journey {
+            if route == Route::Creek {
+                self.hill(
+                    &[
+                        (514, 103),
+                        (506, 108),
+                        (510, 111),
+                        (478, 117),
+                        (484, 119),
+                        (454, 132),
+                        (429, 132),
+                        (471, 118),
+                        (466, 116),
+                        (504, 110),
+                        (500, 108),
+                    ],
+                    0x8ac7cd,
+                );
+                self.fill(rect(469, 124, 11, 2), 0xd1e6d8);
+            } else {
+                for (x, y) in [
+                    (324, 126),
+                    (343, 123),
+                    (392, 119),
+                    (496, 119),
+                    (511, 124),
+                    (538, 127),
+                ] {
+                    self.fill(rect(x, y, 2, 5), 0x4f795c);
+                    self.fill(rect(x - 1, y - 1, 4, 2), 0xe6c990);
+                }
+            }
+            if rainy {
+                for (x, y) in [
+                    (285, 48),
+                    (316, 30),
+                    (351, 63),
+                    (397, 22),
+                    (488, 58),
+                    (531, 36),
+                ] {
+                    self.fill(rect(x, y, 1, 5), 0x86b7ba);
+                }
+            }
+        }
         if let Some(pic) = &c.portrait {
             self.portrait(pic);
         }
@@ -321,6 +369,20 @@ impl Paint {
         self.text(&c.name, rect(24, 36, 305, 49), 35, 700, 0xfffbeb, DT_LEFT);
         self.round(rect(27, 103, 7, 7), 4, 0xe9c97e);
         self.text(&c.action, rect(43, 92, 270, 28), 14, 500, 0xf0eddc, DT_LEFT);
+        if let Some((_, _, percent)) = c.journey {
+            self.fill(rect(26, 121, 235, 3), 0x476d66);
+            self.fill(rect(26, 121, 235 * percent / 100, 3), 0xe9c97e);
+            for mark in [0, 78, 157, 235] {
+                self.fill(
+                    rect(26 + mark, 120, 4, 5),
+                    if mark <= 235 * percent / 100 {
+                        0xffda8a
+                    } else {
+                        0x86a396
+                    },
+                );
+            }
+        }
         self.text("生活状态", rect(24, 145, 120, 24), 17, 700, INK, DT_LEFT);
         self.text(
             &c.history,

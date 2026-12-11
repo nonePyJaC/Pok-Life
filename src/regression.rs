@@ -481,7 +481,11 @@ fn eevee_care_and_next_day_visit_survive_reopening() -> io::Result<()> {
     assert_eq!(replay.world.pet(id).unwrap().name, "毛毛");
     assert_eq!(replay.world.quantity("berry"), 2);
     for action in ["adopt", "pet", "feed", "bath"] {
-        assert!(replay.world.diary.iter().any(|e| e.pet == id && e.kind == action));
+        assert!(replay
+            .world
+            .diary
+            .iter()
+            .any(|e| e.pet == id && e.kind == action));
     }
     let satiety = replay.world.pet(id).unwrap().stats.satiety;
     assert!(satiety < world.pet(id).unwrap().stats.satiety);
@@ -490,4 +494,79 @@ fn eevee_care_and_next_day_visit_survive_reopening() -> io::Result<()> {
     again.advance(START + 86400, true, 1800, None)?;
     assert_eq!(again.world.pet(id).unwrap().stats.satiety, satiety);
     Ok(())
+}
+
+#[test]
+fn creek_journey_catches_up_offline_and_rewards_once() {
+    use crate::game::Route;
+    let (content, mut world, pet) = family();
+    world.planned_route = Route::Creek;
+    world.toggle_pack(&content).unwrap();
+    for tick in START + 1..START + 90 {
+        world.advance(tick, &content, false, false, 30, None);
+        if world.trip.is_some() {
+            break;
+        }
+    }
+    let trip = world.trip.clone().unwrap();
+    assert_eq!(trip.returns - trip.departed, 40);
+    assert_eq!(trip.notes_written, 1);
+    let temp = Temp::new();
+    let store = Store::open(&temp.0).unwrap();
+    store.save(&world).unwrap();
+    let (mut replay, _) = store.load().unwrap();
+    replay.advance(trip.returns + 20, &content, false, true, 30, None);
+    replay.advance(trip.returns + 21, &content, false, true, 30, None);
+    let notes: Vec<_> = replay
+        .diary
+        .iter()
+        .filter(|e| e.pet == pet && e.place == Route::Creek.name())
+        .collect();
+    assert_eq!(
+        notes.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
+        ["trip_depart", "creek_pool", "creek_home", "trip"]
+    );
+    assert!(notes.windows(2).all(|pair| pair[0].at < pair[1].at));
+    assert!(notes[3].postcard.as_ref().unwrap().contains("浅溪来信"));
+    assert_eq!(replay.quantity("river_glass"), 1);
+    assert_eq!(replay.quantity("berry"), 3);
+
+    let mut old = serde_json::to_value(&world).unwrap();
+    old["schema_version"] = 2.into();
+    old.as_object_mut().unwrap().remove("planned_route");
+    let active = old["trip"].as_object_mut().unwrap();
+    active.insert("destination".into(), "meadow".into());
+    active.remove("notes_written");
+    old["diary"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|e| e["kind"] != "trip_depart");
+    fs::write(temp.0.join("save.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+    let (mut migrated, from_backup) = store.load().unwrap();
+    assert!(!from_backup);
+    assert_eq!(migrated.schema_version, SAVE_VERSION);
+    migrated.advance(trip.returns, &content, false, true, 30, None);
+    assert_eq!(migrated.quantity("pebble") + migrated.quantity("seed"), 1);
+    assert_eq!(
+        migrated
+            .diary
+            .iter()
+            .filter(|e| e.kind == "trip_depart")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn desktop_props_have_distinct_shapes_and_visible_bites() {
+    use crate::sprite::props::{pixels, Prop};
+    let visible = |data: &[u8]| data.chunks_exact(4).filter(|p| p[3] != 0).count();
+    for prop in [Prop::Berry, Prop::Bowl] {
+        let full = pixels(prop, 0);
+        let first = pixels(prop, 1);
+        let second = pixels(prop, 2);
+        assert!(visible(&full) > visible(&first) && visible(&first) > visible(&second));
+        assert_ne!(full, pixels(Prop::Dropping, 0));
+    }
+    assert_ne!(pixels(Prop::Berry, 0), pixels(Prop::Bowl, 0));
 }

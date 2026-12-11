@@ -1,4 +1,6 @@
 mod status;
+use crate::game::Route;
+use crate::sprite::props::{self, Prop};
 
 pub(crate) unsafe fn status_tab(msg: &MSG) -> bool {
     if msg.message != WM_KEYDOWN || msg.wParam != 9 { return false; }
@@ -692,7 +694,8 @@ enum Effect {
         id: u64,
         care: Care,
         target: i32,
-        _food: Layer,
+        food: Layer,
+        bite: u8,
         arrived: Option<Instant>,
     },
     Bath {
@@ -963,7 +966,27 @@ impl App {
                 self.moving = true;
                 self.session.notice = "下一次按住宠物即可移动。按 Esc 取消。".into();
             }
-            PACK => self.session.notice = self.session.change(World::toggle_pack)?,
+            PACK => {
+                if let Some(trip) = self.session.world.trip.as_ref() {
+                    if !self.selected.is_some_and(|id| trip.party.contains(&id)) {
+                        self.selected = trip.party.first().copied();
+                    }
+                    self.journal_page = 0;
+                    self.page(Page::Journal).map_err(sys)?;
+                } else if self.session.world.packed.is_some() {
+                    self.session.notice = self.session.change(World::toggle_pack)?;
+                } else {
+                    let owner = self.panel.as_ref().map_or(self.controller.0, |p| p.window.0);
+                    let route = match menu(owner, &[(1, "草地小径 · 30 分钟 · 种子或圆石"), (2, "林间浅溪 · 40 分钟 · 溪水玻璃石")]) {
+                        1 => Route::Meadow, 2 => Route::Creek, _ => return Ok(()),
+                    };
+                    self.session.notice = self.session.change(|w,c| {
+                        w.toggle_pack(c)?;
+                        w.planned_route = route;
+                        Ok(format!("已为{}装好一枚树果，宠物会在状态合适时出发。", route.name()))
+                    })?;
+                }
+            }
             EXIT => self.quit = true,
             HIDE => self
                 .session
@@ -993,21 +1016,14 @@ impl App {
                 }
             }
             DISPLAY => self.session.change(|world, _| {
-                if world.quantity("pebble") == 0 && world.quantity("seed") == 0 {
+                let available: Vec<_> = ["pebble","seed","river_glass"].into_iter()
+                    .filter(|item| world.quantity(item)>0).collect();
+                if available.is_empty() {
                     return Err("旅行带回纪念物后，就能摆在小屋里。".into());
                 }
-                world.display_case = if world.display_case.is_some() {
-                    None
-                } else {
-                    Some(
-                        if world.quantity("pebble") > 0 {
-                            "pebble"
-                        } else {
-                            "seed"
-                        }
-                        .into(),
-                    )
-                };
+                let next = world.display_case.as_ref().and_then(|key|
+                    available.iter().position(|&item| item == key)).map_or(0, |i| i+1);
+                world.display_case = available.get(next).map(|item| item.to_string());
                 Ok(())
             })?,
             SCALE => self
@@ -1271,18 +1287,20 @@ impl App {
                 let area = work_area((x, y)).work;
                 let offset = if x + 50 < area.right - 35 { 50 } else { -50 };
                 let (x, y) = constrain((x + offset, y), area);
-                let mut food = Layer::new((x - 8, y - 16)).map_err(|e| e.to_string())?;
-                food.submit(16, 16, &dot([86, 105, 240, 255]), None)
+                let mut food = Layer::new((x - props::SIZE / 2, y - props::SIZE)).map_err(|e| e.to_string())?;
+                let prop = if matches!(care, Care::FeedBerry) { Prop::Berry } else { Prop::Bowl };
+                food.submit(props::SIZE, props::SIZE, &props::pixels(prop, 0), None)
                     .map_err(|e| e.to_string())?;
                 food.show(true).map_err(|e| e.to_string())?;
                 self.effect = Some(Effect::Feeding {
                     id,
                     care,
                     target: x,
-                    _food: food,
+                    food,
+                    bite: 0,
                     arrived: None,
                 });
-                self.session.notice = "食物放好了，等宠物走过来。".into();
+                self.session.notice = if matches!(care, Care::FeedBerry) { "树果放好了，等它走过来。" } else { "口粮盛好了，等它到食盆旁。" }.into();
             }
             Care::Bath => {
                 self.effect = Some(Effect::Bath {
@@ -1300,7 +1318,7 @@ impl App {
         Ok(())
     }
 
-    fn advance_effect(&mut self, now: Instant) {
+    fn advance_effect(&mut self, now: Instant) -> io::Result<()> {
         let done = match &mut self.effect {
             Some(Effect::Bath { id, done }) if now >= *done => Some((*id, Care::Bath)),
             Some(Effect::Feeding {
@@ -1308,10 +1326,17 @@ impl App {
                 care,
                 target,
                 arrived,
-                ..
+                food, bite,
             }) => {
                 if let Some(time) = *arrived {
-                    if now.duration_since(time) >= Duration::from_millis(1200) {
+                    let elapsed = now.saturating_duration_since(time);
+                    let next_bite = (elapsed.as_millis() / 400).min(2) as u8;
+                    if next_bite != *bite && elapsed < Duration::from_millis(1200) {
+                        let prop = if matches!(care, Care::FeedBerry) { Prop::Berry } else { Prop::Bowl };
+                        food.submit(props::SIZE, props::SIZE, &props::pixels(prop, next_bite), None)?;
+                        *bite = next_bite;
+                    }
+                    if elapsed >= Duration::from_millis(1200) {
                         Some((*id, *care))
                     } else {
                         None
@@ -1342,6 +1367,7 @@ impl App {
                 }
             }
         }
+        Ok(())
     }
 
     fn pet_menu_items(&self, id: u64, now: Instant) -> Vec<(usize, &'static str)> {
@@ -1379,11 +1405,7 @@ impl App {
         let settings = &self.session.settings;
         if let Some(tray) = self.tray.as_mut() {
             let status = if let Some(trip) = &world.trip {
-                if trip.observed {
-                    "在草地探索"
-                } else {
-                    "正在去草地"
-                }
+                trip.stage_name(world.cursor)
             } else if settings.hidden || settings.focus || settings.visible_pets == 0 {
                 "已隐藏"
             } else if let Some(pet) = pet {
@@ -1400,7 +1422,8 @@ impl App {
             Page::Adopt => "给新朋友起个名字。确认后，它会在桌面出现。".to_owned(),
             Page::Status => match pet {
                 Some(pet) => {
-                    let action = if world.away(pet.id) { "草地旅行中" } else {
+                    let journey = world.trip.as_ref().filter(|trip| trip.party.contains(&pet.id));
+                    let action = if let Some(trip) = journey { trip.stage_name(world.cursor) } else {
                         match self.effect.as_ref().filter(|effect| effect.id() == pet.id) {
                             Some(Effect::Feeding { arrived: Some(_), .. }) => "进食",
                             Some(Effect::Feeding { .. }) => "走向食物",
@@ -1421,22 +1444,24 @@ impl App {
                     let card = status::Card {
                         name: pet.name.clone(),
                         species: species.map_or("宠物", |s| &s.name).to_string(),
-                        action: format!("{action}{appearance}"),
+                        action: journey.map_or_else(||format!("{action}{appearance}"), |t|
+                            format!("{} · {} · 约 {} 分钟回家", t.destination.name(), action, (t.returns-world.cursor+59)/60)),
+                        journey: journey.map(|t| (t.destination,t.rainy,((world.cursor-t.departed)*100/(t.returns-t.departed)).clamp(0,100) as i32)),
                         history: format!("健康 {:.0}     亲密 {}     成长 {}", stats.health, pet.bond, pet.experience),
                         vitals: [stats.satiety, stats.energy, stats.cleanliness, stats.mood].map(|v| v.round() as i32),
-                        response: if self.session.notice.is_empty() { &pet.response } else { &self.session.notice }.clone(),
+                        response: journey.map_or_else(|| if self.session.notice.is_empty() { &pet.response } else { &self.session.notice }.clone(), |t| t.latest_note(world.cursor, &pet.name, &self.session.content)),
                         supplies: format!("树果 {}    ·    待清扫 {}    ·    行囊 {}", world.quantity("berry"), world.mess.len(),
                             if world.packed.is_some() { "已准备" } else { "空" }),
                         portrait: Some(assets.frame(Pose::Idle, 0, 0).into()),
                     };
                     let summary = format!("{} · {}\r\n{}\r\n{}\r\n{}\r\n{}",card.name,card.action,
-                        stats.status_lines(),card.history,pet.response,card.supplies);
-                    status::actions(panel.window.0, world.packed.is_some(), self.effect.is_some(), world.pets.len());
+                        stats.status_lines(),card.history,card.response,card.supplies);
+                    status::actions(panel.window.0, world.packed.is_some(), world.trip.is_some(), self.effect.is_some(), world.pets.len());
                     panel.show_card(card);
                     summary
                 }
                 None => {
-                    status::actions(panel.window.0, false, false, 0);
+                    status::actions(panel.window.0, false, false, false, 0);
                     let message = "从「领养」开始，给第一只宠物起个名字。";
                     panel.show_card(status::Card { name: "等待领养".into(), response: message.into(), ..Default::default() });
                     message.into()
@@ -1451,11 +1476,17 @@ impl App {
             Page::Journal => {
                 let mut text = world.diary.iter().rev().filter(|e| self.selected.is_none_or(|id| id == e.pet))
                     .skip(self.journal_page * 12).take(12).map(|entry| {
-                        let date = date_utc(entry.at);
+                        let date = format!("{} {:02}:{:02}", date_utc(entry.at), entry.at / 3600 % 24, entry.at / 60 % 60);
                         let count = if entry.count > 1 { format!(" ×{}", entry.count) } else { String::new() };
                         let card = entry.postcard.as_ref().map_or_else(String::new, |s| format!("\r\n  明信片 · {s}"));
                         format!("{date} · {}\r\n{}{count}{card}", entry.place, entry.text)
                     }).collect::<Vec<_>>().join("\r\n\r\n");
+                if self.journal_page == 0 {
+                    if let Some(t) = world.trip.as_ref().filter(|t| self.selected.is_some_and(|id| t.party.contains(&id))) {
+                        text = format!("旅途手记 · {}  /  {}\r\n{} · 距回家约 {} 分钟\r\n\r\n{text}", t.destination.name(),
+                            if t.rainy { "阵雨" } else { "晴" }, t.stage_name(world.cursor), (t.returns-world.cursor+59)/60);
+                    }
+                }
                 if text.is_empty() { text = "还没有日记。".into(); }
                 text
             }
@@ -1644,11 +1675,11 @@ impl App {
         if show_mess {
             let area = work_area(foot).work;
             for (index, id) in self.session.world.mess.iter().enumerate() {
-                let (x, y) = constrain((foot.0 - 120 - index as i32 * 21, area.bottom - 18), area);
+                let (x, y) = constrain((foot.0 - 120 - index as i32 * (props::SIZE + 4), area.bottom - props::SIZE), area);
                 match self.mess.entry(*id) {
                     std::collections::btree_map::Entry::Vacant(entry) => {
                         let mut mess = Layer::new((x, y))?;
-                        mess.submit(16, 16, &dot([45, 84, 143, 255]), None)?;
+                        mess.submit(props::SIZE, props::SIZE, &props::pixels(Prop::Dropping, 0), None)?;
                         mess.show(true)?;
                         entry.insert(mess);
                     }
@@ -1816,7 +1847,7 @@ mod tests {
         };
         let now = Instant::now();
         *arrived = Some(now);
-        app.advance_effect(now + Duration::from_secs(2));
+        app.advance_effect(now + Duration::from_secs(2))?;
         assert_eq!(app.session.world.quantity("berry"), 2);
         let cleanliness = app.session.world.pet(id).unwrap().stats.cleanliness;
         app.command(BATH)?;
@@ -1830,7 +1861,7 @@ mod tests {
         assert!(app.animals[&id].painted_feedback < 2);
         assert_eq!(app.session.world.pet(id).unwrap().stats.cleanliness, cleanliness);
         app.command(BATH)?;
-        app.advance_effect(Instant::now() + Duration::from_secs(3));
+        app.advance_effect(Instant::now() + Duration::from_secs(3))?;
         assert!(app.session.world.pet(id).unwrap().stats.cleanliness > 90.0);
         app.command(HIDE)?;
         let draws = app.draws;
@@ -1904,7 +1935,7 @@ mod tests {
         assert_eq!(transformed.top_left.0, start_x - scale);
         assert!(app.panel.as_ref().unwrap().text.contains("正在模仿伊布"));
         assert_eq!(app.pet_menu_items(ditto, Instant::now())[1].0, RESTORE_FORM);
-        app.advance_effect(started + Duration::from_secs(2));
+        app.advance_effect(started + Duration::from_secs(2))?;
         assert_eq!(app.session.world.quantity("berry"), 2);
         app.command(RESTORE_FORM)?;
         app.sync_animals(Instant::now())?;
@@ -2084,7 +2115,7 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
             app.motion(now)?;
             next_motion = now + Duration::from_millis(33);
         }
-        app.advance_effect(now);
+        app.advance_effect(now)?;
         let frame = app
             .animals
             .values()
@@ -2157,18 +2188,4 @@ fn constrain(foot: (i32, i32), area: RECT) -> (i32, i32) {
         foot.0.clamp(area.left + margin, area.right - margin),
         foot.1.clamp(area.top + headroom, area.bottom - 2),
     )
-}
-
-fn dot(color: [u8; 4]) -> Vec<u8> {
-    (0_i32..16)
-        .flat_map(|y| {
-            (0_i32..16).flat_map(move |x| {
-                if (x - 8).pow(2) + (y - 8).pow(2) < 40 {
-                    color
-                } else {
-                    [0; 4]
-                }
-            })
-        })
-        .collect()
 }

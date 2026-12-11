@@ -154,6 +154,9 @@ impl Session {
             if critical || offline {
                 self.store.save(&updated)?;
             }
+            if self.world.trip.as_ref().map(|trip| trip.id) != updated.trip.as_ref().map(|trip| trip.id) {
+                self.notice.clear();
+            }
             self.world = updated;
             self.restore_unavailable_pets();
         }

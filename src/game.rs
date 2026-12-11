@@ -5,11 +5,9 @@ use std::collections::BTreeMap;
 
 #[cfg(any(windows, test))]
 const OFFLINE_LIMIT: i64 = 8 * 3600;
-#[cfg(any(windows, test))]
-const MEADOW: &str = "家附近的草地";
 const MAX_PETS: usize = 8;
 const MAX_MESS: usize = 5;
-pub(crate) const SAVE_VERSION: u32 = 2;
+pub(crate) const SAVE_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub(crate) enum Activity {
@@ -57,8 +55,10 @@ pub(crate) fn clamp_stat(value: i32) -> u8 {
 
 impl Stats {
     pub fn status_lines(&self) -> String {
-        format!("饱腹 {:.0}    体力 {:.0}\r\n清洁 {:.0}    心情 {:.0}",
-                self.satiety, self.energy, self.cleanliness, self.mood)
+        format!(
+            "饱腹 {:.0}    体力 {:.0}\r\n清洁 {:.0}    心情 {:.0}",
+            self.satiety, self.energy, self.cleanliness, self.mood
+        )
     }
 }
 
@@ -106,11 +106,30 @@ pub(crate) struct Entry {
     pub postcard: Option<String>,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Route {
+    #[default]
+    Meadow,
+    Creek,
+}
+
+impl Route {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Meadow => "家附近的草地",
+            Self::Creek => "林间浅溪",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Trip {
     pub id: u64,
-    #[serde(default = "default_destination")]
-    pub destination: String,
+    #[serde(default)]
+    pub destination: Route,
+    #[serde(default)]
+    pub notes_written: u8,
     pub party: Vec<u64>,
     pub departed: i64,
     pub returns: i64,
@@ -119,8 +138,52 @@ pub(crate) struct Trip {
     pub observed: bool,
 }
 
-fn default_destination() -> String {
-    "meadow".into()
+#[cfg(any(windows, test))]
+impl Trip {
+    fn checkpoint(&self, index: u8) -> i64 {
+        self.departed + (self.returns - self.departed) * i64::from(index) / 3
+    }
+
+    pub fn stage(&self, now: i64) -> u8 {
+        if now >= self.checkpoint(2) {
+            2
+        } else if now >= self.checkpoint(1) {
+            1
+        } else {
+            0
+        }
+    }
+
+    fn note_key(&self, stage: u8) -> &'static str {
+        match (stage, self.destination) {
+            (0, _) => "trip_depart",
+            (1, Route::Creek) if self.rainy => "creek_rain",
+            (1, Route::Creek) => "creek_pool",
+            (1, Route::Meadow) if self.rainy => "meadow_rain",
+            (1, Route::Meadow) => "meadow_flower",
+            (_, Route::Creek) => "creek_home",
+            (_, Route::Meadow) => "meadow_home",
+        }
+    }
+
+    pub fn stage_name(&self, now: i64) -> &'static str {
+        match (self.stage(now), self.destination) {
+            (0, _) => "沿小径出发",
+            (1, Route::Creek) => "在溪畔寻宝",
+            (1, Route::Meadow) => "在草丛探索",
+            _ => "踏上归途",
+        }
+    }
+
+    pub fn latest_note(&self, now: i64, name: &str, content: &Content) -> String {
+        let stage = self.stage(now);
+        content.entry(
+            self.note_key(stage),
+            name,
+            self.destination.name(),
+            self.checkpoint(stage),
+        )
+    }
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -140,6 +203,8 @@ pub(crate) struct World {
     pub mess: Vec<u64>,
     pub environmental_cleanliness: u8,
     pub packed: Option<String>,
+    #[serde(default)]
+    pub planned_route: Route,
     pub trip: Option<Trip>,
     pub next_trip: i64,
     pub diary: Vec<Entry>,
@@ -170,6 +235,7 @@ impl World {
             mess: Vec::new(),
             environmental_cleanliness: 100,
             packed: None,
+            planned_route: Route::Meadow,
             trip: None,
             next_trip: now,
             diary: Vec::new(),
@@ -208,9 +274,8 @@ impl World {
         }
         let id = self.id();
         let seed = mix(id ^ self.cursor as u64);
-        let trait_at = |base, offset| {
-            clamp_stat(i32::from(base) + ((seed >> offset) % 31u64) as i32 - 15)
-        };
+        let trait_at =
+            |base, offset| clamp_stat(i32::from(base) + ((seed >> offset) % 31u64) as i32 - 15);
         let pet = Pet {
             id,
             name: name.into(),
@@ -545,15 +610,21 @@ impl World {
                 let seed = mix(id ^ to as u64);
                 self.trip = Some(Trip {
                     id,
-                    destination: default_destination(),
+                    destination: self.planned_route,
+                    notes_written: 0,
                     party,
                     departed: to,
-                    returns: to + travel_secs,
+                    returns: to
+                        + match self.planned_route {
+                            Route::Meadow => travel_secs,
+                            Route::Creek => travel_secs + travel_secs / 3,
+                        },
                     seed,
                     rainy: weather && rain_event(seed),
                     observed: false,
                 });
                 self.packed = None;
+                self.settle_trip(to, content);
                 critical = true;
             }
         }
@@ -561,39 +632,79 @@ impl World {
     }
 
     fn settle_trip(&mut self, now: i64, content: &Content) -> bool {
-        let Some(trip) = self.trip.as_mut() else {
+        let Some(active) = self.trip.as_ref() else {
             return false;
         };
-        if now < trip.returns {
-            let seen = now >= (trip.departed + trip.returns) / 2 && !trip.observed;
-            trip.observed |= seen;
-            return seen;
+        let due = active.stage(now) + 1;
+        if active.notes_written >= due && now < active.returns {
+            return false;
         }
-        let trip = self.trip.take().unwrap();
-        self.dex.entry("sprout".into()).or_insert(Dex {
-            first_seen: trip.returns,
-            ..Dex::default()
-        });
+        let mut trip = self.trip.take().unwrap();
+        for stage in trip.notes_written..due {
+            if stage == 1 && trip.destination == Route::Meadow {
+                self.dex.entry("sprout".into()).or_insert(Dex {
+                    first_seen: trip.checkpoint(stage),
+                    ..Dex::default()
+                });
+            }
+            for &id in &trip.party {
+                self.record(
+                    content,
+                    id,
+                    trip.note_key(stage),
+                    trip.destination.name(),
+                    true,
+                    None,
+                    trip.checkpoint(stage),
+                );
+            }
+        }
+        trip.notes_written = due;
+        trip.observed = due >= 2;
+        if now < trip.returns {
+            self.trip = Some(trip);
+            return true;
+        }
         let souvenir = trip.rainy || trip.seed.is_multiple_of(3);
-        let reward = if souvenir { "pebble" } else { "seed" };
+        let reward = if trip.destination == Route::Creek {
+            "river_glass"
+        } else if souvenir {
+            "pebble"
+        } else {
+            "seed"
+        };
         *self.inventory.entry(reward.into()).or_default() += 1;
         *self.inventory.entry("berry".into()).or_default() += 1;
         for id in &trip.party {
             let Ok(pet) = self.pet(*id) else { continue };
-            let key = if trip.rainy {
+            let key = if trip.destination == Route::Creek {
+                "postcard_creek"
+            } else if trip.rainy {
                 "postcard_rain"
             } else {
                 "postcard_sunny"
             };
-            let mut text = content.entry(key, &pet.name, MEADOW, trip.returns);
+            let mut text = content.entry(key, &pet.name, trip.destination.name(), trip.returns);
             if trip.party.len() > 1 {
                 text.push_str(" 今天有朋友同行。");
             }
-            self.record(content, *id, "trip", MEADOW, true, Some(text), trip.returns);
+            self.record(
+                content,
+                *id,
+                "trip",
+                trip.destination.name(),
+                true,
+                Some(text),
+                trip.returns,
+            );
             let pet = self.pets.iter_mut().find(|p| p.id == *id).unwrap();
             pet.stats.energy = (pet.stats.energy - 12.0).max(5.0);
             pet.experience = pet.experience.saturating_add(12);
-            pet.response = format!("带着{}从草地回来了。", content.items[reward].name);
+            pet.response = format!(
+                "从{}带回了{}。",
+                trip.destination.name(),
+                content.items[reward].name
+            );
             self.evolve(*id, content);
         }
         if let [a, b] = trip.party.as_slice() {

@@ -207,7 +207,9 @@ fn decode(bytes: &[u8]) -> io::Result<World> {
         ] {
             root.entry(field).or_insert(default);
         }
-        root.insert("schema_version".into(), serde_json::json!(SAVE_VERSION));
+    }
+    if ver < u64::from(SAVE_VERSION) {
+        value["schema_version"] = serde_json::json!(SAVE_VERSION);
     }
     let world = serde_json::from_value(value).map_err(invalid)?;
     validate(&world)?;
@@ -271,7 +273,7 @@ fn validate(w: &World) -> io::Result<()> {
     if let Some(t) = &w.trip {
         let party = t.party.iter().copied().collect::<BTreeSet<_>>();
         if t.id == 0
-            || t.destination != "meadow"
+            || t.notes_written > 3
             || t.id > w.serial
             || party.is_empty()
             || party.len() > 2
