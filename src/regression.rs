@@ -627,3 +627,28 @@ fn desktop_props_have_distinct_shapes_and_visible_bites() {
     }
     assert_ne!(pixels(Prop::Berry, 0), pixels(Prop::Bowl, 0));
 }
+
+#[test]
+fn foraging_restores_travel_supplies_once_across_restarts() {
+    let (content, mut world, id) = family();
+    for _ in 0..3 {
+        world.pets[0].stats.satiety = 20.0;
+        world.care(id, Care::FeedBerry, &content).unwrap();
+    }
+    assert!(world.toggle_pack(&content).is_err());
+    world.forage(id, &content).unwrap();
+    world.toggle_pack(&content).unwrap();
+    assert_eq!(world.packed.as_deref(), Some("berry"));
+    world.toggle_pack(&content).unwrap();
+    world.pets[0].stats.satiety = 20.0;
+    world.care(id, Care::FeedBerry, &content).unwrap();
+    let temp = Temp::new();
+    let store = Store::open(&temp.0).unwrap();
+    store.save(&world).unwrap();
+    let (mut replay, _) = store.load().unwrap();
+    replay.forage(id, &content).unwrap();
+    assert_eq!(replay.quantity("berry"), 0);
+    replay.advance(world.cursor + 86400, &content, false, true, 30, None);
+    replay.forage(id, &content).unwrap();
+    assert_eq!(replay.quantity("berry"), 1);
+}

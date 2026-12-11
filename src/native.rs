@@ -1,3 +1,4 @@
+mod explore;
 mod icons;
 mod paint;
 mod views;
@@ -638,6 +639,7 @@ fn cursor_position() -> (i32, i32) {
 }
 
 struct Animal {
+    explorer: explore::Explorer,
     layer: Layer,
     foot: (i32, i32),
     home: i32,
@@ -655,8 +657,9 @@ struct Animal {
 }
 
 impl Animal {
-    fn new(foot: (i32, i32), now: Instant) -> io::Result<Self> {
+    fn new(id: u64, foot: (i32, i32), now: Instant) -> io::Result<Self> {
         Ok(Self {
+            explorer: explore::Explorer::new(id, now),
             layer: Layer::new(foot)?,
             foot,
             home: foot.0,
@@ -753,6 +756,9 @@ struct App {
     smoke: Option<Smoke>,
     journal_page: usize,
     foreground: (HWND, Option<String>),
+    edges: Vec<explore::Ledge>,
+    refresh_edges: Instant,
+    next_food_check: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -809,6 +815,9 @@ impl App {
             draws: 0,
             journal_page: 0,
             foreground: (null_mut(), None),
+            edges: Vec::new(),
+            refresh_edges: Instant::now(),
+            next_food_check: Instant::now(),
         };
         if app.session.world.pets.is_empty() {
             app.page(Page::Adopt)?;
@@ -1116,6 +1125,7 @@ impl App {
                     s.range = match s.range {
                         80 => 300,
                         300 => 900,
+                        900 => 0,
                         _ => 80,
                     }
                 })
@@ -1316,6 +1326,7 @@ impl App {
             }
             animal.home = animal.foot.0;
             animal.target = None;
+            animal.explorer.drop_pet();
             if self
                 .session
                 .world
@@ -1340,6 +1351,44 @@ impl App {
 
     fn start_care(&mut self, care: Care) -> Result<(), String> {
         let id = self.selection()?;
+        self.care_for(id, care, false)
+    }
+
+    fn seek_food(&mut self) -> Result<(), String> {
+        if Instant::now() < self.next_food_check
+            || self.smoke.is_some()
+            || self.drag.is_some()
+            || self.gesture.is_some()
+            || self.effect.is_some()
+            || self.session.settings.hidden
+            || self.session.settings.focus
+            || self.session.settings.paused
+        {
+            return Ok(());
+        }
+        let hungry = self
+            .session
+            .world
+            .pets
+            .iter()
+            .find(|p| {
+                p.stats.satiety < 23.0 + f64::from(p.appetite) * 0.1
+                    && self.animals.get(&p.id).is_some_and(|a| a.visible)
+                    && self
+                        .session
+                        .world
+                        .arrival(p.id, Care::FeedKibble, &self.session.content)
+                        .is_ok()
+            })
+            .map(|p| p.id);
+        if let Some(id) = hungry {
+            self.next_food_check = Instant::now() + Duration::from_secs(30);
+            self.care_for(id, Care::FeedKibble, true)?;
+        }
+        Ok(())
+    }
+
+    fn care_for(&mut self, id: u64, care: Care, autonomous: bool) -> Result<(), String> {
         if self.effect.is_some() {
             return Err("正在照顾宠物。可以先取消当前操作。".into());
         }
@@ -1349,7 +1398,7 @@ impl App {
         let now = Instant::now();
         match care {
             Care::FeedKibble | Care::FeedBerry
-                if self.panel.as_ref().is_none_or(|p| p.page != Page::House) =>
+                if autonomous || self.panel.as_ref().is_none_or(|p| p.page != Page::House) =>
             {
                 let (x, y) = self
                     .animals
@@ -1378,7 +1427,9 @@ impl App {
                     bite: 0,
                     arrived: None,
                 });
-                self.session.notice = if matches!(care, Care::FeedBerry) {
+                self.session.notice = if autonomous {
+                    "闻到口粮的香味，自己找到了食盆。"
+                } else if matches!(care, Care::FeedBerry) {
                     "树果放好了，等它走过来。"
                 } else {
                     "口粮盛好了，等它到食盆旁。"
@@ -1601,6 +1652,11 @@ impl App {
                             }) => "进食",
                             Some(Effect::Feeding { .. }) => "走向食物",
                             Some(Effect::Bath { .. }) => "洗澡",
+                            None if matches!(pet.activity, Activity::Walk | Activity::Idle) => self
+                                .animals
+                                .get(&pet.id)
+                                .filter(|a| a.visible)
+                                .map_or(pet.activity.label(), |a| a.explorer.display().0),
                             None => pet.activity.label(),
                         }
                     };
@@ -1899,9 +1955,10 @@ impl App {
                 } else {
                     settings.hidden_apps.join("、")
                 };
+                let range = settings.range_label();
                 let mut summary = format!(
-                    "画面尺寸 {} 倍    活动范围 {} px\r\n专注 {}    全屏免打扰 {}\r\n静音 {}    虚拟天气 {}\r\n桌面最多显示 {} 只    暂停动画 {}\r\n应用免打扰名单 · {}\r\n\r\n个人数据目录\r\n{}",
-                    settings.scale, settings.range, on(settings.focus), on(settings.hide_fullscreen), on(settings.silent),
+                    "画面尺寸 {} 倍    活动范围 {}\r\n专注 {}    全屏免打扰 {}\r\n静音 {}    虚拟天气 {}\r\n桌面最多显示 {} 只    暂停动画 {}\r\n应用免打扰名单 · {}\r\n\r\n个人数据目录\r\n{}",
+                    settings.scale, range, on(settings.focus), on(settings.hide_fullscreen), on(settings.silent),
                     on(settings.weather), settings.visible_pets, on(settings.paused), apps, self.session.store.root.display()
                 );
                 for line in &self.session.asset_notices {
@@ -1942,7 +1999,7 @@ impl App {
                     for (id, label) in [
                         (THEME, format!("地区主题|{}", theme.name)),
                         (SCALE, format!("画面尺寸|{} 倍", settings.scale)),
-                        (RANGE, format!("活动范围|{} px", settings.range)),
+                        (RANGE, format!("活动范围|{}", settings.range_label())),
                         (
                             VISIBLE,
                             format!("桌面最多显示|{} 只", settings.visible_pets),
@@ -2001,7 +2058,7 @@ impl App {
                 {
                     let placed =
                         constrain((foot.0 - (i as i32 * 110), foot.1), work_area(foot).work);
-                    entry.insert(Animal::new(placed, now)?);
+                    entry.insert(Animal::new(pet.id, placed, now)?);
                 }
             }
         }
@@ -2022,6 +2079,7 @@ impl App {
                 if animal.visible {
                     animal.layer.show(false)?;
                     animal.visible = false;
+                    animal.explorer.interrupt(now);
                 }
                 continue;
             }
@@ -2056,6 +2114,9 @@ impl App {
                 ) => Pose::Eat,
                 (_, Some(Effect::Feeding { .. })) => Pose::Walk,
                 (_, Some(Effect::Bath { .. })) => Pose::Idle,
+                (None, None) if matches!(pet.activity, Activity::Walk | Activity::Idle) => {
+                    animal.explorer.display().1
+                }
                 _ => pet.activity.pose(),
             };
             let dragging = self.drag.as_ref().filter(|d| d.id == pet.id);
@@ -2191,6 +2252,21 @@ impl App {
                 animal.foot = constrain((x + drag.offset.0, y + drag.offset.1), area);
             }
         }
+        if self.smoke.is_none()
+            && !self.session.settings.paused
+            && now >= self.refresh_edges
+            && self.animals.iter().any(|(id, a)| {
+                a.visible
+                    && self
+                        .session
+                        .world
+                        .pet(*id)
+                        .is_ok_and(|p| matches!(p.activity, Activity::Walk | Activity::Idle))
+            })
+        {
+            self.edges = explore::visible_edges();
+            self.refresh_edges = now + Duration::from_millis(300);
+        }
         for (id, animal) in &mut self.animals {
             if self.drag.as_ref().is_some_and(|d| d.id == *id)
                 || self
@@ -2210,8 +2286,61 @@ impl App {
             if !animal.visible && self.smoke != Some(Smoke::Walk) {
                 continue;
             }
-            animal.foot.1 = (animal.foot.1 + 12).min(area.bottom - 2);
             let feed = self.effect.as_ref().filter(|e| e.id() == *id);
+            if self.smoke.is_none() {
+                if feed.is_some() {
+                    animal.explorer.interrupt(now);
+                } else {
+                    if self.session.settings.paused {
+                        continue;
+                    }
+                    let pet = self.session.world.pet(*id).map_err(io::Error::other)?;
+                    if matches!(pet.activity, Activity::Sleep | Activity::Wake) {
+                        animal.explorer.interrupt(now);
+                        continue;
+                    }
+                    let before = animal.foot;
+                    let was_exploring = animal.explorer.seeking();
+                    animal.foot = animal.explorer.step(
+                        now,
+                        before,
+                        area,
+                        animal.home,
+                        self.session.settings.range,
+                        pet.curiosity(),
+                        pet.activity == Activity::Walk,
+                        &self.edges,
+                    );
+                    if was_exploring
+                        && animal.explorer.arrived()
+                        && self.session.world.can_forage(&self.session.content)
+                    {
+                        self.session
+                            .change(|w, c| w.forage(*id, c))
+                            .map_err(io::Error::other)?;
+                    }
+                    let dx = animal.foot.0 - before.0;
+                    let dy = animal.foot.1 - before.1;
+                    let direction = match (dx.signum(), dy.signum()) {
+                        (0, 0) => animal.direction,
+                        (0, 1) => 0,
+                        (-1, 1) => 7,
+                        (-1, 0) => 6,
+                        (-1, -1) => 5,
+                        (0, -1) => 4,
+                        (1, -1) => 3,
+                        (1, 0) => 2,
+                        _ => 1,
+                    };
+                    if direction != animal.direction {
+                        animal.direction = direction;
+                        animal.next_frame = now;
+                    }
+                    continue;
+                }
+            } else {
+                animal.foot.1 = (animal.foot.1 + 12).min(area.bottom - 2);
+            }
             let step = match feed {
                 Some(Effect::Feeding {
                     target,
@@ -2219,16 +2348,11 @@ impl App {
                     ..
                 }) => *target - animal.foot.0,
                 Some(_) => 0,
-                None if self.smoke == Some(Smoke::Walk)
-                    || self.smoke.is_none()
-                        && !self.session.settings.paused
-                        && self
-                            .session
-                            .world
-                            .pet(*id)
-                            .is_ok_and(|p| p.activity == Activity::Walk) =>
-                {
-                    let range = self.session.settings.range;
+                None if self.smoke == Some(Smoke::Walk) => {
+                    let range = match self.session.settings.range {
+                        0 => area.right - area.left,
+                        range => range,
+                    };
                     let left = constrain((animal.home - range, animal.foot.1), area).0;
                     let right = constrain((animal.home + range, animal.foot.1), area).0;
                     let x = animal.foot.0;
@@ -2258,6 +2382,75 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn windows_are_exploration_targets(app: &mut App, id: u64) -> io::Result<()> {
+        let area = work_area(app.animals[&id].foot).work;
+        let x = area.left + 80;
+        let y = area.top + (area.bottom - area.top) / 3;
+        let fixture = Window(unsafe {
+            CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                null(),
+                WS_POPUP | WS_VISIBLE,
+                x,
+                y,
+                400,
+                200,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            )
+        });
+        checked(!fixture.0.is_null())?;
+        app.smoke = None;
+        app.session.world.pets[0].activity = Activity::Walk;
+        let start = Instant::now();
+        let mut landed = None;
+        for tick in 0..6000 {
+            let now = start + Duration::from_millis(tick * 33);
+            app.motion(now)?;
+            if app.animals[&id].explorer.display().0 == "坐在窗沿看风景" {
+                app.sync_animals(now)?;
+                let a = &app.animals[&id];
+                assert!((a.foot.1 - y).abs() <= 2);
+                assert!((x..x + 400).contains(&a.foot.0));
+                let mut rect: RECT = unsafe { std::mem::zeroed() };
+                checked(unsafe { GetWindowRect(a.layer.hwnd, &mut rect) } != 0)?;
+                assert_eq!((rect.left, rect.top), a.top_left);
+                landed = Some((now, a.foot));
+                break;
+            }
+        }
+        let (now, old) =
+            landed.expect("a roaming pet must discover a real window and rest on its ledge");
+        checked(unsafe { MoveWindow(fixture.0, x + 17, y + 29, 400, 200, 0) } != 0)?;
+        app.motion(now + Duration::from_millis(400))?;
+        assert_eq!(app.animals[&id].foot, (old.0 + 17, old.1 + 29));
+        unsafe {
+            ShowWindow(fixture.0, SW_HIDE);
+        }
+        app.motion(now + Duration::from_millis(800))?;
+        app.motion(now + Duration::from_millis(833))?;
+        assert!(
+            app.animals[&id].foot.1 > old.1 + 29,
+            "lose support when a window is hidden"
+        );
+        app.session.world.pets[0].stats.satiety = 20.0;
+        app.seek_food().map_err(io::Error::other)?;
+        assert!(
+            matches!(app.effect,Some(Effect::Feeding{id:who,care:Care::FeedKibble,..}) if who==id)
+        );
+        for tick in 0..100 {
+            let time = now + Duration::from_secs(1) + Duration::from_millis(tick * 33);
+            app.motion(time)?;
+            app.advance_effect(time)?;
+        }
+        assert!(app.effect.is_none());
+        assert!(app.session.world.pets[0].stats.satiety > 35.0);
+        Ok(())
+    }
 
     #[test]
     fn windows_adopt_care_hide_and_reopen() -> io::Result<()> {
@@ -2305,6 +2498,7 @@ mod tests {
             );
         }
         app.session.settings.range = old_range;
+        windows_are_exploration_targets(&mut app, id)?;
         app.smoke = Some(Smoke::Static);
         let hwnd = app.animals[&id].layer.hwnd;
         assert_eq!(
@@ -2600,6 +2794,9 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
                     app.effect.as_ref().map(Effect::id),
                 )?;
             }
+            if let Err(reason) = app.seek_food() {
+                app.session.notice = reason;
+            }
             app.update_panel(now);
             next_life = now + Duration::from_secs(1);
         }
@@ -2607,17 +2804,17 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
             app.update_panel(now);
             next_window = now;
         }
-        let animated_movement = smoke.is_some_and(|s| s.0 == Smoke::Walk)
-            || smoke.is_none()
-                && !app.session.settings.paused
-                && app.animals.iter().any(|(id, sprite)| {
-                    sprite.visible
-                        && app
-                            .session
-                            .world
-                            .pet(*id)
-                            .is_ok_and(|p| p.activity == Activity::Walk)
-                });
+        let animated_movement =
+            smoke.is_some_and(|s| s.0 == Smoke::Walk)
+                || smoke.is_none()
+                    && !app.session.settings.paused
+                    && app.animals.iter().any(|(id, sprite)| {
+                        sprite.visible
+                            && sprite.explorer.animating()
+                            && app.session.world.pet(*id).is_ok_and(|p| {
+                                matches!(p.activity, Activity::Walk | Activity::Idle)
+                            })
+                    });
         let pointer_active =
             app.drag.is_some() || app.moving || app.effect.is_some() || animated_movement;
         if pointer_active && !last_pointer_active {

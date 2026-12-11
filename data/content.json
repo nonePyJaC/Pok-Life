@@ -22,6 +22,7 @@
   "journal": {
     "adopt":"{name} 在 {time} 第一次踏上{place}。",
     "pet":"{name} 在 {time} 停在{place}，让你摸了摸脑袋。",
+    "forage":"{name} 探索回来时叼着一颗树果，把它放进了背包。",
     "feed":"{name} 好好吃了一顿。",
     "bath":"{name} 抖掉了身上的水珠。",
     "trip_depart":"{name} 背起行囊，沿着小径去{place}了。",

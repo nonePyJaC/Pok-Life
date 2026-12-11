@@ -96,6 +96,14 @@ pub(crate) struct Pet {
     pub response: String,
 }
 
+#[cfg(any(windows, test))]
+impl Pet {
+    pub fn curiosity(&self) -> u8 {
+        let baseline = if self.species == "eevee" { 76 } else { 52 };
+        clamp_stat(baseline + (mix(self.id) % 35) as i32 - 17)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Entry {
     pub pet: u64,
@@ -215,6 +223,8 @@ pub(crate) struct World {
     pub dex: BTreeMap<String, Dex>,
     pub relationships: BTreeMap<String, u8>,
     pub display_case: Option<String>,
+    #[serde(default)]
+    pub last_forage: Option<i64>,
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -246,6 +256,7 @@ impl World {
             dex: BTreeMap::new(),
             relationships: BTreeMap::new(),
             display_case: None,
+            last_forage: None,
         }
     }
 }
@@ -448,6 +459,26 @@ impl World {
 
     pub fn quantity(&self, key: &str) -> u32 {
         self.inventory.get(key).copied().unwrap_or(0)
+    }
+
+    pub fn can_forage(&self, content: &Content) -> bool {
+        self.quantity("berry") == 0
+            && self.packed.is_none()
+            && self.trip.is_none()
+            && self.last_forage.is_none_or(|prev| {
+                crate::clock::day(prev, content.utc_offset)
+                    < crate::clock::day(self.cursor, content.utc_offset)
+            })
+    }
+
+    pub fn forage(&mut self, id: u64, content: &Content) -> Result<(), String> {
+        self.pet(id)?;
+        if self.can_forage(content) {
+            self.inventory.insert("berry".into(), 1);
+            self.last_forage = Some(self.cursor);
+            self.record(content, id, "forage", "桌面", false, None, self.cursor);
+        }
+        Ok(())
     }
 
     pub fn toggle_pack(&mut self, content: &Content) -> Result<String, String> {

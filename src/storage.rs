@@ -34,7 +34,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             scale: 3,
-            range: 300,
+            range: 0,
             hide_fullscreen: true,
             hidden: false,
             focus: false,
@@ -45,6 +45,17 @@ impl Default for Settings {
             visible_pets: 2,
             position: None,
             theme: crate::theme::DEFAULT.into(),
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Settings {
+    pub fn range_label(&self) -> String {
+        if self.range == 0 {
+            "整屏".into()
+        } else {
+            format!("{} px", self.range)
         }
     }
 }
@@ -143,7 +154,9 @@ impl Store {
             Err(e) => return Err(e),
         };
         settings.scale = settings.scale.clamp(2, 4);
-        settings.range = settings.range.clamp(80, 1500);
+        if settings.range != 0 {
+            settings.range = settings.range.clamp(80, 1500);
+        }
         settings.visible_pets = settings.visible_pets.min(valid_pet_limit());
         settings.position = settings
             .position
