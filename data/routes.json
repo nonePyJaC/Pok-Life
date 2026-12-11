@@ -30,7 +30,8 @@
     ],
     "home": "meadow_home",
     "postcard": "postcard_sunny",
-    "rainy_postcard": "postcard_rain"
+    "rainy_postcard": "postcard_rain",
+    "field_message": "我在草丛里趴了一小会儿，鼻尖上全是花粉。"
   },
   "creek": {
     "name": "林间浅溪",
@@ -50,7 +51,8 @@
       }
     ],
     "home": "creek_home",
-    "postcard": "postcard_creek"
+    "postcard": "postcard_creek",
+    "field_message": "水底亮了一下，我正等水纹散开再看一眼。"
   },
   "woodland": {
     "name": "林间小路",
@@ -77,7 +79,8 @@
       }
     ],
     "home": "woodland_home",
-    "postcard": "woodland_card"
+    "postcard": "woodland_card",
+    "field_message": "爪印绕过了倒下的树，我打算再跟它走一段。"
   },
   "lake": {
     "name": "宁静湖泊",
@@ -104,7 +107,8 @@
       }
     ],
     "home": "lake_home",
-    "postcard": "lake_card"
+    "postcard": "lake_card",
+    "field_message": "我正在栈桥上看水鸟。纸角湿了一小块。"
   },
   "coast": {
     "name": "海边小镇",
@@ -130,7 +134,8 @@
       }
     ],
     "home": "coast_home",
-    "postcard": "coast_card"
+    "postcard": "coast_card",
+    "field_message": "海水刚刚退下去，沙上冒出好多小洞。"
   },
   "cave": {
     "name": "古老山洞",
@@ -156,7 +161,8 @@
       }
     ],
     "home": "cave_home",
-    "postcard": "cave_card"
+    "postcard": "cave_card",
+    "field_message": "我在洞口写这张卡，里面有一块石头在发光。"
   },
   "forest": {
     "name": "神秘森林",
@@ -184,7 +190,8 @@
       }
     ],
     "home": "forest_home",
-    "postcard": "forest_card"
+    "postcard": "forest_card",
+    "field_message": "这里有小灯在树影里飞。我把脚步放轻了。"
   },
   "ruins": {
     "name": "高山遗迹",
@@ -211,7 +218,8 @@
       }
     ],
     "home": "ruins_home",
-    "postcard": "ruins_card"
+    "postcard": "ruins_card",
+    "field_message": "山风差点吹跑了这张卡！石门上的纹样很漂亮。"
   },
   "market": {
     "name": "宝可梦集市",
@@ -239,6 +247,7 @@
       }
     ],
     "home": "market_home",
-    "postcard": "market_card"
+    "postcard": "market_card",
+    "field_message": "这里的摊位好热闹，我想挑一样你会喜欢的东西。"
   }
 }

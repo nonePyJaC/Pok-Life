@@ -93,10 +93,11 @@ pub(super) fn buttons(page: Page, tabs: bool) -> Vec<Button> {
             b(ADOPT, "领养", grid4(3, 428, 34), Plain, Some(Plus)),
         ],
         Page::House => vec![
-            b(SLEEP, "用床睡觉", grid4(0, 428, 42), Tool, Some(Bed)),
-            b(TOY, "玩玩具", grid4(1, 428, 42), Tool, Some(Toy)),
-            b(KIBBLE, "使用食盆", grid4(2, 428, 42), Tool, Some(Bowl)),
-            b(DISPLAY, "摆放纪念品", grid4(3, 428, 42), Tool, Some(Star)),
+            b(SLEEP, "用床睡觉", [16, 428, 107, 42], Tool, Some(Bed)),
+            b(TOY, "玩玩具", [130, 428, 100, 42], Tool, Some(Toy)),
+            b(KIBBLE, "使用食盆", [237, 428, 104, 42], Tool, Some(Bowl)),
+            b(DISPLAY, "展示柜", [348, 428, 119, 42], Tool, Some(Star)),
+            b(DECORATE, "布置挂饰", [474, 428, 110, 42], Tool, Some(House)),
         ],
         Page::Bag => vec![
             b(FEED, "喂树果", [16, 428, 124, 42], Primary, Some(Berry)),
@@ -202,6 +203,7 @@ pub(super) struct StatusBody {
 
 #[derive(Clone, PartialEq)]
 pub(super) struct HouseBody {
+    pub wall: [Option<WallGift>; 2],
     pub pet: Option<Portrait>,
     pub sleeping: bool,
     pub away: bool,
@@ -673,6 +675,33 @@ unsafe fn house(p: &Paint, t: &Theme, h: &HouseBody) {
     p.fill(rect(x0 + 2, y0 + 2, w - 4, 120), room.wall.0);
     for x in (x0 + 14..x0 + w - 4).step_by(28) {
         p.fill(rect(x, y0 + 2, 2, 120), mix(room.wall.0, room.trim.0, 24));
+    }
+    for (x, gift) in [84, 178].into_iter().zip(h.wall) {
+        match gift {
+            Some(WallGift::PressedFlowers) => {
+                p.frame(rect(x - 17, 204, 38, 44), room.wood.0, 0xffefd3);
+                p.fill(rect(x, 219, 2, 17), 0x718455);
+                p.poly(&[(x, 232), (x - 7, 225), (x - 8, 222), (x, 226)], 0x648856);
+                for (dx, dy) in [(-4, 0), (0, -4), (4, 0), (0, 4)] {
+                    p.fill(rect(x + dx - 2, 215 + dy, 5, 5), 0xbf7792);
+                }
+                p.fill(rect(x - 1, 216, 4, 4), 0xf4c15f);
+            }
+            Some(WallGift::ShellChime) => {
+                p.fill(rect(x - 15, 205, 32, 3), room.wood.0);
+                for (dx, len) in [(-11, 12), (0, 25), (11, 17)] {
+                    p.fill(rect(x + dx, 208, 1, len), pal.muted.0);
+                    p.icon(Icon::Shell, x + dx - 4, 208 + len, 1, pal.ink.0);
+                }
+            }
+            Some(WallGift::MarketFlags) => {
+                p.fill(rect(x - 22, 211, 46, 2), room.wood.0);
+                for (dx, c) in [(-20, 0xcc7562), (-5, 0xe1b052), (10, 0x679d89)] {
+                    p.poly(&[(x + dx, 213), (x + dx + 12, 213), (x + dx + 5, 228)], c);
+                }
+            }
+            None => {}
+        }
     }
     // Window onto the theme's sky.
     p.fill(rect(232, 186, 112, 76), room.trim.0);

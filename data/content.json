@@ -67,6 +67,7 @@
     "market_rain":"集市撑起花伞。{name} 和水果摊主一起挪筐，得到一颗刚洗净的树果。",
     "market_home":"{name} 从最后一排摊位间挤出来，带着集市的热闹踏上归途。",
     "market_card":"集市来信 · 木章\n摊主问我要盖在哪里，我给她看了我的小包。——{name}",
+    "room_gift":"{name} 带回了{place}，可以挂在小屋里。",
     "map_discovery":"{name} 带回了去往{place}的路标。下次准备行囊时可以选这条路。",
     "trip_depart":"{name} 背起行囊，沿着小径去{place}了。",
     "meadow_flower":"{name} 拨开花丛，遇见了藏在叶片后面的露芽。",

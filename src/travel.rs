@@ -36,6 +36,7 @@ pub(crate) struct Destination {
     pub sunny: Vec<Encounter>,
     pub rain: Vec<Encounter>,
     pub home: String,
+    pub field_message: String,
     pub postcard: String,
     pub rainy_postcard: Option<String>,
 }
@@ -64,5 +65,31 @@ impl Route {
         let d = self.data();
         let pool = if rainy { &d.rain } else { &d.sunny };
         &pool[(seed % pool.len() as u64) as usize]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WallGift {
+    PressedFlowers,
+    ShellChime,
+    MarketFlags,
+}
+
+impl WallGift {
+    pub const ALL: [Self; 3] = [Self::PressedFlowers, Self::ShellChime, Self::MarketFlags];
+    pub fn route(self) -> Route {
+        match self {
+            Self::PressedFlowers => Route::Meadow,
+            Self::ShellChime => Route::Coast,
+            Self::MarketFlags => Route::Market,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PressedFlowers => "草地压花画",
+            Self::ShellChime => "贝壳风铃",
+            Self::MarketFlags => "集市彩旗",
+        }
     }
 }

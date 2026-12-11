@@ -1,4 +1,4 @@
-pub(crate) use crate::travel::Route;
+pub(crate) use crate::travel::{Route, WallGift};
 #[cfg(any(windows, test))]
 use crate::{content::Content, sprite::Pose};
 use serde::{Deserialize, Serialize};
@@ -208,6 +208,8 @@ pub(crate) struct World {
     pub choose_route_on_departure: bool,
     #[serde(default)]
     pub visited: BTreeSet<Route>,
+    #[serde(default)]
+    pub wall: [Option<WallGift>; 2],
     pub trip: Option<Trip>,
     pub next_trip: i64,
     pub diary: Vec<Entry>,
@@ -243,6 +245,7 @@ impl World {
             planned_route: Route::Meadow,
             choose_route_on_departure: false,
             visited: BTreeSet::new(),
+            wall: [None; 2],
             trip: None,
             next_trip: now,
             diary: Vec::new(),
@@ -502,6 +505,27 @@ impl World {
                     .map(|v| (p.name.as_str(), v))
             })
             .max_by_key(|(_, v)| *v)
+    }
+
+    pub fn hang_gift(&mut self, slot: usize, gift: Option<WallGift>) -> Result<String, String> {
+        if slot >= self.wall.len() {
+            return Err("找不到这个挂位。".into());
+        }
+        if let Some(g) = gift {
+            if !self.visited.contains(&g.route()) {
+                return Err(format!("从{}归来后可获得{}。", g.route().name(), g.name()));
+            }
+            for hook in &mut self.wall {
+                if *hook == gift {
+                    *hook = None;
+                }
+            }
+        }
+        self.wall[slot] = gift;
+        Ok(match gift {
+            Some(g) => format!("{}已挂好。", g.name()),
+            None => "挂饰已收好。".into(),
+        })
     }
 
     pub fn can_forage(&self, content: &Content) -> bool {
@@ -787,13 +811,21 @@ impl World {
                 });
             }
             for &id in &trip.party {
+                let card = (stage == 1).then(|| {
+                    format!(
+                        "{} · 途中来信\\n{}——{}",
+                        trip.destination.name(),
+                        trip.destination.data().field_message,
+                        self.pet(id).expect("validated travel party").name
+                    )
+                });
                 self.record(
                     content,
                     id,
                     trip.note_key(stage),
                     trip.destination.name(),
                     true,
-                    None,
+                    card,
                     trip.checkpoint(stage),
                 );
             }
@@ -809,7 +841,8 @@ impl World {
             .encounter(trip.seed, trip.rainy)
             .reward
             .as_str();
-        let newly_opened: Vec<_> = if self.visited.contains(&trip.destination) {
+        let first_visit = !self.visited.contains(&trip.destination);
+        let newly_opened: Vec<_> = if !first_visit {
             Vec::new()
         } else {
             let locked: Vec<_> = Route::all().filter(|r| !r.open(&self.visited)).collect();
@@ -851,6 +884,20 @@ impl World {
                 content.items[reward].name
             );
             self.evolve(*id, content);
+            if let Some(gift) = WallGift::ALL
+                .into_iter()
+                .find(|g| first_visit && g.route() == trip.destination)
+            {
+                self.record(
+                    content,
+                    *id,
+                    "room_gift",
+                    gift.name(),
+                    true,
+                    None,
+                    trip.returns,
+                );
+            }
             for route in &newly_opened {
                 self.record(
                     content,

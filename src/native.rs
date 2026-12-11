@@ -2,7 +2,7 @@ mod explore;
 mod icons;
 mod paint;
 mod views;
-use crate::game::Route;
+use crate::game::{Route, WallGift};
 use crate::sprite::props::{self, Prop};
 use paint::Portrait;
 
@@ -306,6 +306,7 @@ const IMITATE_EEVEE: usize = 133;
 const RESTORE_FORM: usize = 134;
 const BAG: usize = 135;
 const THEME: usize = 136;
+const DECORATE: usize = 137;
 
 struct Panel {
     window: Window,
@@ -1131,6 +1132,35 @@ impl App {
                     self.page(Page::Adopt).map_err(sys)?;
                 }
             }
+            DECORATE => {
+                let Some(owner) = self.panel.as_ref().map(|p| p.window.0) else {
+                    return Ok(());
+                };
+                let slot = match menu(owner, &[(1, "挂在床头"), (2, "挂在窗边")]) {
+                    1 => 0,
+                    2 => 1,
+                    _ => return Ok(()),
+                };
+                let mut labels = vec![(1, "收起这里的挂饰".to_owned())];
+                for (index, gift) in WallGift::ALL.iter().enumerate() {
+                    let present = self.session.world.visited.contains(&gift.route());
+                    labels.push(if present {
+                        (index + 2, gift.name().into())
+                    } else {
+                        (
+                            0,
+                            format!("{} · 从{}带回", gift.name(), gift.route().name()),
+                        )
+                    });
+                }
+                let items: Vec<_> = labels.iter().map(|(id, s)| (*id, s.as_str())).collect();
+                let gift = match menu(owner, &items) {
+                    0 => return Ok(()),
+                    1 => None,
+                    id => Some(WallGift::ALL[id - 2]),
+                };
+                self.session.notice = self.session.change(|w, _| w.hang_gift(slot, gift))?;
+            }
             DISPLAY => {
                 let pet = self.selected;
                 self.session.notice = self
@@ -1839,6 +1869,7 @@ impl App {
                     pet.map_or_else(|| furniture("bed"), |p| p.response.clone())
                 };
                 let house = views::HouseBody {
+                    wall: world.wall,
                     pet: pet_portrait.clone(),
                     sleeping: pet.is_some_and(|p| p.activity == Activity::Sleep),
                     away: pet.is_some_and(|p| world.away(p.id)),
@@ -3181,6 +3212,7 @@ pub(crate) fn preview(out: &Path) -> io::Result<()> {
             world.next_trip = world.cursor;
         }
         *world.inventory.entry("pebble".into()).or_default() += 1;
+        let _ = world.hang_gift(0, Some(WallGift::PressedFlowers));
         let _ = world.cycle_display(Some(pet), content);
         let _ = world.care(pet, Care::Pet, content);
         let controller = control_window(TITLE, WS_OVERLAPPED, 1, 1)?;

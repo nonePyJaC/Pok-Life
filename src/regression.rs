@@ -127,6 +127,10 @@ fn staging_and_saved_travel_settle_once_across_restarts() {
     assert!(replay.world.away(pet));
     replay.advance(due - 4, true, 30, None).unwrap();
     assert!(replay.world.trip.as_ref().unwrap().observed);
+    assert!(replay.world.diary.iter().any(|e| e
+        .postcard
+        .as_deref()
+        .is_some_and(|c| c.contains("途中来信\\n"))));
     replay.advance(due + 3000, true, 30, None).unwrap();
     drop(replay);
     let mut again = Session::open(Store::open(&temp.0).unwrap()).unwrap();
@@ -142,7 +146,7 @@ fn staging_and_saved_travel_settle_once_across_restarts() {
             .world
             .diary
             .iter()
-            .filter(|e| e.postcard.is_some())
+            .filter(|e| e.kind == "trip" && e.postcard.is_some())
             .count(),
         1
     );
@@ -769,4 +773,24 @@ fn earlier_travel_diaries_unlock_routes_and_autonomous_trips_use_the_map() {
         }
     }
     assert!(world.trip.unwrap().destination.open(&world.visited));
+}
+
+#[test]
+fn travel_gifts_can_be_moved_and_put_away_after_reopening() {
+    use crate::game::{Route, WallGift};
+    let (_, mut world, _) = family();
+    assert!(world.hang_gift(0, Some(WallGift::ShellChime)).is_err());
+    world.visited.extend([Route::Meadow, Route::Coast]);
+    world.hang_gift(0, Some(WallGift::PressedFlowers)).unwrap();
+    world.hang_gift(1, Some(WallGift::ShellChime)).unwrap();
+    let dir = Temp::new();
+    let store = Store::open(&dir.0).unwrap();
+    store.save(&world).unwrap();
+    let (mut again, _) = store.load().unwrap();
+    assert_eq!(again.wall, world.wall);
+    again.hang_gift(0, Some(WallGift::ShellChime)).unwrap();
+    assert_eq!(again.wall, [Some(WallGift::ShellChime), None]);
+    again.hang_gift(0, None).unwrap();
+    assert_eq!(again.wall, [None, None]);
+    again.hang_gift(1, Some(WallGift::PressedFlowers)).unwrap();
 }
