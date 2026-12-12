@@ -43,7 +43,7 @@ pub(crate) struct Frame {
     pub millis: u32,
     pub pixels: Vec<u8>,
     #[cfg(any(windows, test))]
-    visible_bounds: (i32, i32, i32, i32),
+    pub(crate) visible_bounds: (i32, i32, i32, i32),
 }
 
 impl Frame {

@@ -186,6 +186,38 @@ impl Layer {
         }
     }
 
+    // GDI writes RGB only. Reserve black for transparent, click-through space.
+    pub fn draw_overlay(
+        &mut self,
+        size: (i32, i32),
+        position: (i32, i32),
+        draw: impl FnOnce(HDC),
+    ) -> io::Result<()> {
+        let (width, height) = size;
+        let bitmap = self.surface(width, height)?;
+        unsafe {
+            checked(PatBlt(bitmap.dc, 0, 0, width, height, BLACKNESS) != 0)?;
+            draw(bitmap.dc);
+            GdiFlush();
+            let pixels = std::slice::from_raw_parts_mut(bitmap.bits, (width * height * 4) as usize);
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel[3] = if pixel[..3] == [0, 0, 0] { 0 } else { 255 };
+            }
+        }
+        self.present(Some(position))
+    }
+
+    fn surface(&mut self, width: i32, height: i32) -> io::Result<&mut Bitmap> {
+        if self
+            .bitmap
+            .as_ref()
+            .is_none_or(|b| b.size != (width, height))
+        {
+            self.bitmap = Some(Bitmap::new(width, height)?);
+        }
+        Ok(self.bitmap.as_mut().unwrap())
+    }
+
     pub fn submit(
         &mut self,
         width: i32,
@@ -194,14 +226,16 @@ impl Layer {
         position: Option<(i32, i32)>,
     ) -> io::Result<()> {
         assert_eq!(frame.len(), (width * height * 4) as usize);
-        if self
-            .bitmap
-            .as_ref()
-            .is_none_or(|b| b.size != (width, height))
-        {
-            self.bitmap = Some(Bitmap::new(width, height)?);
+        let bitmap = self.surface(width, height)?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(frame.as_ptr(), bitmap.bits, frame.len());
         }
-        let bitmap = self.bitmap.as_mut().unwrap();
+        self.present(position)
+    }
+
+    fn present(&self, position: Option<(i32, i32)>) -> io::Result<()> {
+        let bitmap = self.bitmap.as_ref().unwrap();
+        let (width, height) = bitmap.size;
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
@@ -214,9 +248,7 @@ impl Layer {
         };
         let origin = POINT { x: 0, y: 0 };
         let position = position.map(|(x, y)| POINT { x, y });
-        // frames and the DIB use identical checked dimensions and premultiplied BGRA.
         unsafe {
-            std::ptr::copy_nonoverlapping(frame.as_ptr(), bitmap.bits, frame.len());
             checked(
                 UpdateLayeredWindow(
                     self.hwnd,

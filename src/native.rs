@@ -3,6 +3,7 @@ mod explore;
 mod goods;
 mod icons;
 mod paint;
+mod quick;
 mod views;
 use crate::game::WallGift;
 use crate::sprite::props::{self, Prop};
@@ -664,6 +665,7 @@ struct Animal {
     feedback: Instant,
     visible: bool,
     top_left: (i32, i32),
+    body: RECT,
     painted_feedback: u8,
 }
 
@@ -686,6 +688,7 @@ impl Animal {
             feedback: now,
             visible: false,
             top_left: foot,
+            body: paint::rect(foot.0, foot.1, 0, 0),
             painted_feedback: 0,
         })
     }
@@ -703,6 +706,13 @@ struct Drag {
     id: u64,
     before: (i32, i32),
     offset: (i32, i32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CareOrigin {
+    Menu,
+    Shortcut,
+    Autonomous,
 }
 
 enum Effect {
@@ -763,6 +773,7 @@ struct App {
     moving: bool,
     drag: Option<Drag>,
     gesture: Option<Gesture>,
+    shortcuts: Option<quick::Hover>,
     effect: Option<Effect>,
     quit: bool,
     draws: u64,
@@ -823,6 +834,7 @@ impl App {
             moving: false,
             drag: None,
             gesture: None,
+            shortcuts: None,
             effect: None,
             quit: false,
             draws: 0,
@@ -987,6 +999,10 @@ impl App {
 
     fn command(&mut self, command: usize) -> io::Result<()> {
         let result = self.issue(command);
+        self.finish_command(result)
+    }
+
+    fn finish_command(&mut self, result: Result<(), String>) -> io::Result<()> {
         if let Err(reason) = result {
             self.session.notice = reason;
             if self.panel.is_none() {
@@ -1247,6 +1263,9 @@ impl App {
     }
 
     fn input_pet(&mut self, window: HWND, message: u32, detail: LPARAM) -> io::Result<()> {
+        if self.shortcuts.as_ref().is_some_and(|h| h.owns(window)) {
+            return self.shortcut_input(message, detail);
+        }
         if message == WM_LBUTTONDOWN {
             if let Some(id) = self
                 .mess
@@ -1266,6 +1285,9 @@ impl App {
         else {
             return Ok(());
         };
+        if matches!(message, WM_RBUTTONUP | WM_LBUTTONDOWN) {
+            self.shortcuts = None;
+        }
         match message {
             WM_RBUTTONUP => {
                 self.selected = Some(id);
@@ -1305,6 +1327,9 @@ impl App {
                 }
             }
             WM_MOUSEMOVE => {
+                if self.can_hover(id) && unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } >= 0 {
+                    self.hover_pet(id, Instant::now());
+                }
                 if let Some(g) = self.gesture.as_mut().filter(|g| g.id == id && !g.sent) {
                     if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } >= 0 {
                         self.gesture = None;
@@ -1510,7 +1535,7 @@ impl App {
 
     fn start_care(&mut self, care: Care) -> Result<(), String> {
         let id = self.selection()?;
-        self.care_for(id, care, false)
+        self.care_for(id, care, CareOrigin::Menu)
     }
 
     fn greet_neighbors(&mut self, now: Instant) -> Result<(), String> {
@@ -1523,6 +1548,7 @@ impl App {
             .iter()
             .filter(|(id, a)| {
                 a.visible
+                    && !self.hovering(**id)
                     && a.explorer.can_greet()
                     && self.effect.as_ref().is_none_or(|e| e.id() != **id)
                     && self.drag.as_ref().is_none_or(|d| d.id != **id)
@@ -1568,7 +1594,8 @@ impl App {
             .pets
             .iter()
             .find(|p| {
-                p.stats.satiety < 23.0 + f64::from(p.appetite) * 0.1
+                !self.hovering(p.id)
+                    && p.stats.satiety < 23.0 + f64::from(p.appetite) * 0.1
                     && self.animals.get(&p.id).is_some_and(|a| a.visible)
                     && self
                         .session
@@ -1579,12 +1606,12 @@ impl App {
             .map(|p| p.id);
         if let Some(id) = hungry {
             self.next_food_check = Instant::now() + Duration::from_secs(30);
-            self.care_for(id, Care::Feed(Food::Kibble), true)?;
+            self.care_for(id, Care::Feed(Food::Kibble), CareOrigin::Autonomous)?;
         }
         Ok(())
     }
 
-    fn care_for(&mut self, id: u64, care: Care, autonomous: bool) -> Result<(), String> {
+    fn care_for(&mut self, id: u64, care: Care, origin: CareOrigin) -> Result<(), String> {
         if self.effect.is_some() {
             return Err("正在照顾宠物。可以先取消当前操作。".into());
         }
@@ -1594,7 +1621,8 @@ impl App {
         let now = Instant::now();
         match care {
             Care::Feed(portion)
-                if autonomous || self.panel.as_ref().is_none_or(|p| p.page != Page::House) =>
+                if origin != CareOrigin::Menu
+                    || self.panel.as_ref().is_none_or(|p| p.page != Page::House) =>
             {
                 let (x, y) = self
                     .animals
@@ -1619,7 +1647,7 @@ impl App {
                     bite: 0,
                     arrived: None,
                 });
-                self.session.notice = if autonomous {
+                self.session.notice = if origin == CareOrigin::Autonomous {
                     "闻到口粮的香味，自己找到了食盆。"
                 } else if matches!(portion, Food::Bento | Food::Rice) {
                     "料理放好了，等它过来尝一口。"
@@ -2357,7 +2385,10 @@ impl App {
                 _ => pet.activity.pose(),
             };
             let dragging = self.drag.as_ref().filter(|d| d.id == pet.id);
-            if dragging.is_some() {
+            if dragging.is_some()
+                || (self.shortcuts.as_ref().is_some_and(|h| h.pet == pet.id)
+                    && matches!(pose, Pose::Walk | Pose::Hop))
+            {
                 pose = Pose::Idle;
             }
             let mut drawn_foot = animal.foot;
@@ -2449,10 +2480,25 @@ impl App {
                     animal.top_left = point;
                 }
             }
+            let frame = assets.frame(pose, direction, animal.frame);
+            let (left, top, right, bottom) = frame.visible_bounds;
+            animal.body = paint::rect(
+                animal.top_left.0 + left * scale,
+                animal.top_left.1 + top * scale,
+                (right - left) * scale,
+                (bottom - top) * scale,
+            );
             if !animal.visible {
                 animal.layer.show(true)?;
                 animal.visible = true;
             }
+        }
+        if self
+            .shortcuts
+            .as_ref()
+            .is_some_and(|h| !self.can_hover(h.pet))
+        {
+            self.shortcuts = None;
         }
         if let Some(effect) = self.effect.as_ref() {
             if !self.animals.get(&effect.id()).is_some_and(|a| a.visible) {
@@ -2523,7 +2569,8 @@ impl App {
             self.refresh_edges = now + Duration::from_millis(300);
         }
         for (id, animal) in &mut self.animals {
-            if self.drag.as_ref().is_some_and(|d| d.id == *id)
+            if self.shortcuts.as_ref().is_some_and(|h| h.pet == *id)
+                || self.drag.as_ref().is_some_and(|d| d.id == *id)
                 || self
                     .gesture
                     .as_ref()
@@ -2834,6 +2881,7 @@ mod tests {
         assert!(reloaded.settings.hidden);
         assert_eq!(reloaded.world.pet(id).unwrap().name, "测试伊布");
         assert_eq!(reloaded.world.quantity("berry"), 2);
+        quick::exercise_shortcuts()?;
         leaving_and_returning_are_visible()?;
         neighbors_meet_on_the_desktop()?;
         ditto_play_flow()?;
@@ -3208,12 +3256,14 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
             app.update_panel(now);
             next_window = now;
         }
+        app.tick_hover(now)?;
         let animated_movement = smoke.is_some_and(|s| s.0 == Smoke::Walk)
             || smoke.is_none()
                 && !app.session.settings.paused
                 && app.animals.iter().any(|(id, sprite)| {
                     sprite.visible && sprite.journey_started.is_some()
                         || sprite.visible
+                            && !app.hovering(*id)
                             && sprite.explorer.animating()
                             && app.session.world.pet(*id).is_ok_and(|p| {
                                 matches!(p.activity, Activity::Walk | Activity::Idle)
@@ -3265,6 +3315,9 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
         }
         if pointer_active {
             deadline = deadline.min(next_motion);
+        }
+        if let Some(hover) = &app.shortcuts {
+            deadline = deadline.min(hover.next_tick(now));
         }
         if let Some(end) = end {
             deadline = deadline.min(end);
