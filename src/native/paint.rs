@@ -274,7 +274,12 @@ impl Paint {
         let Some((l, t, r, b)) = pic.bounds() else {
             return;
         };
-        let scale = (max_w / (r - l)).min(max_h / (b - t)).clamp(1, 5);
+        let limit = if max_h >= 130 && pic.width <= 16 {
+            11
+        } else {
+            5
+        };
+        let scale = (max_w / (r - l)).min(max_h / (b - t)).clamp(1, limit);
         let left = cx - (r - l) * scale / 2;
         let top = base - (b - t) * scale;
         if let Some(shadow) = shadow {

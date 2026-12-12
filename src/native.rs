@@ -1,4 +1,4 @@
-use crate::game::Food;
+use crate::game::{eggs, Food};
 mod explore;
 mod goods;
 mod icons;
@@ -271,6 +271,7 @@ enum Page {
     Bag,
     Dex,
     Adopt,
+    Nursery,
 }
 
 const STATUS: usize = 100;
@@ -325,6 +326,12 @@ const SCRUB: usize = 150;
 const BUBBLES: usize = 151;
 const SOAP: usize = 152;
 const PROFILE: usize = 153;
+const NURSERY: usize = 154;
+const HATCH: usize = 155;
+const SLOT: usize = 156;
+const LAST_SLOT: usize = SLOT + eggs::CAPACITY - 1;
+const PICK: usize = 160;
+const PICK_EGG: usize = PICK + 3;
 
 struct Panel {
     window: Window,
@@ -352,6 +359,7 @@ impl Panel {
             Page::Bag => "背包",
             Page::Dex => "图鉴",
             Page::Adopt => "领养宠物",
+            Page::Nursery => "孵蛋屋",
         };
         let window = control_window(
             &format!("{TITLE} · {title}"),
@@ -401,13 +409,20 @@ impl Panel {
             )?;
             species = session.adoptable_species(eevee_ready);
             for id in &species {
-                let label = &session.content.species[id].name;
+                let label = if id == eggs::MYSTERY {
+                    "随机蛋"
+                } else {
+                    &session.content.species[id].name
+                };
                 unsafe {
                     SendMessageW(dropdown, CB_ADDSTRING, 0, wide(label).as_ptr() as LPARAM);
                 }
             }
             unsafe {
                 SendMessageW(dropdown, CB_SETCURSEL, 0, 0);
+                if session.world.pets.is_empty() {
+                    ShowWindow(dropdown, SW_HIDE);
+                }
             }
         }
         for button in views::buttons(page, !session.world.pets.is_empty()) {
@@ -772,6 +787,9 @@ fn species_art<'a>(
         let art = match (id, content.species.get(id)) {
             ("bloom", _) => AnimationSet::original(true),
             ("sprout" | EEVEE, _) | (_, None) => AnimationSet::original(false),
+            (_, Some(species)) if species.sprite.starts_with("companion_") => {
+                AnimationSet::companion(species.sprite[10..].parse().unwrap_or_default())
+            }
             (_, Some(species)) => AnimationSet::load(&root.join("packs").join(&species.sprite))
                 .unwrap_or_else(|error| {
                     notices.push(format!("角色素材不可用，暂用露芽外观。{error}"));
@@ -805,6 +823,7 @@ struct App {
     smoke: Option<Smoke>,
     journal_page: usize,
     show_traits: bool,
+    hatching: Option<(u64, Instant)>,
     foreground: (HWND, Option<String>),
     edges: Vec<explore::Ledge>,
     refresh_edges: Instant,
@@ -868,6 +887,7 @@ impl App {
             started: Instant::now(),
             journal_page: 0,
             show_traits: false,
+            hatching: None,
             foreground: (null_mut(), None),
             edges: Vec::new(),
             refresh_edges: Instant::now(),
@@ -1074,17 +1094,62 @@ impl App {
             }
             DEX => self.page(Page::Dex).map_err(sys)?,
             ADOPT => self.page(Page::Adopt).map_err(sys)?,
+            NURSERY => {
+                self.session.notice.clear();
+                self.page(Page::Nursery).map_err(sys)?;
+            }
+            SLOT..=LAST_SLOT if self.panel.as_ref().is_some_and(|p| p.page == Page::Nursery) => {
+                self.journal_page = command - SLOT;
+                self.session.notice.clear();
+            }
+            HATCH => {
+                let Some(panel) = self.panel.as_ref().filter(|p| p.page == Page::Nursery) else {
+                    return Ok(());
+                };
+                let name = panel.input_text();
+                let trip = self
+                    .session
+                    .world
+                    .eggs
+                    .get(self.journal_page)
+                    .ok_or("还没有旅行蛋。")?
+                    .trip;
+                let id = self.session.change(|w, c| w.hatch(trip, &name, c))?;
+                self.welcome_hatchling(id).map_err(sys)?;
+            }
+            PICK..=PICK_EGG if self.session.world.pets.is_empty() => {
+                if let Some(panel) = self.panel.as_ref().filter(|p| p.page == Page::Adopt) {
+                    unsafe {
+                        SendMessageW(panel.dropdown, CB_SETCURSEL, command - PICK, 0);
+                        RedrawWindow(
+                            panel.window.0,
+                            null(),
+                            null_mut(),
+                            RDW_INVALIDATE | RDW_ALLCHILDREN,
+                        );
+                    }
+                    self.session.notice.clear();
+                }
+            }
             CONFIRM => {
                 let Some(panel) = self.panel.as_ref().filter(|p| p.page == Page::Adopt) else {
                     return Ok(());
                 };
                 let (name, species) = panel.adoption().ok_or("请选择一种宠物。")?;
-                self.selected = Some(
-                    self.session
-                        .change(|world, content| world.adopt(&name, &species, content))?,
-                );
-                self.panel = None;
-                self.session.notice.clear();
+                let id = self.session.change(|w, c| {
+                    if w.pets.is_empty() {
+                        w.start_with(&name, &species, c)
+                    } else {
+                        w.adopt(&name, &species, c)
+                    }
+                })?;
+                if species == eggs::MYSTERY {
+                    self.welcome_hatchling(id).map_err(sys)?;
+                } else {
+                    self.selected = Some(id);
+                    self.panel = None;
+                    self.session.notice.clear();
+                }
             }
             IMITATE_EEVEE => {
                 let id = self.selection()?;
@@ -1733,6 +1798,18 @@ impl App {
         self.care_for(id, care, CareOrigin::Menu)
     }
 
+    fn welcome_hatchling(&mut self, id: u64) -> io::Result<()> {
+        self.selected = Some(id);
+        self.show_traits = false;
+        self.hatching = Some((id, Instant::now()));
+        let pet = self.session.world.pet(id).map_err(io::Error::other)?;
+        self.session.notice = format!(
+            "蛋壳裂开了！{}是一只{}。",
+            pet.name, self.session.content.species[&pet.species].name
+        );
+        self.page(Page::Status)
+    }
+
     fn invite_friend(&mut self) -> Result<(), String> {
         let id = self.selection()?;
         let owner = self
@@ -2174,6 +2251,7 @@ impl App {
         };
         let portraits: BTreeMap<String, Option<Portrait>> = species_keys
             .iter()
+            .filter(|key| key.as_str() != eggs::MYSTERY)
             .map(|key| {
                 (
                     key.clone(),
@@ -2205,12 +2283,25 @@ impl App {
         let (body, summary) = match page {
             Page::Adopt => {
                 head.kicker = format!("{region} · 领养");
-                head.title = "领养新朋友".into();
-                head.line = "给新朋友起个名字。确认后，它会在桌面出现。".into();
+                if pets == 0 {
+                    head.title = "选择第一位伙伴".into();
+                    head.line = "从御三家里选一只，或让随机蛋给你惊喜。".into();
+                } else {
+                    head.title = "领养新朋友".into();
+                    head.line = "给新朋友起个名字。确认后，它会在桌面出现。".into();
+                }
                 head.portrait = None;
                 let choices = species_keys
                     .iter()
                     .map(|key| {
+                        if key == eggs::MYSTERY {
+                            return views::Choice {
+                                name: "随机宝可梦蛋".into(),
+                                portrait: None,
+                                traits: [0; 3],
+                                source: "确认后立即孵化".into(),
+                            };
+                        }
                         let s = &content.species[key];
                         views::Choice {
                             name: s.name.clone(),
@@ -2222,9 +2313,43 @@ impl App {
                     .collect();
                 (views::Body::Adopt(choices), head.line.clone())
             }
+            Page::Nursery => {
+                head.kicker = format!("{region} · 小屋");
+                head.title = "孵蛋屋".into();
+                head.portrait = None;
+                head.line = if world.nursery_full() {
+                    "位置已满，暂时不会带回新蛋".into()
+                } else {
+                    format!(
+                        "每趟 {}% · 最多再旅行 {} 趟就能捡到蛋",
+                        eggs::CHANCE,
+                        eggs::GUARANTEE - world.egg_misses
+                    )
+                };
+                let nest = world.eggs.get(self.journal_page).map(|e| {
+                    let finder = world.pet(e.finder).map_or("伙伴", |p| p.name.as_str());
+                    (
+                        format!("{}从{}带回", finder, e.origin.name()),
+                        e.remaining(world.cursor),
+                    )
+                });
+                (
+                    views::Body::Nursery {
+                        nest,
+                        selected: self.journal_page,
+                    },
+                    head.line.clone(),
+                )
+            }
             Page::Status => match pet {
                 Some(pet) => {
                     head.notice.clear();
+                    if let Some((id, start)) = self.hatching {
+                        let step = now.saturating_duration_since(start).as_millis() / 90;
+                        if !settings.paused && id == pet.id && step < 22 {
+                            head.hatching = Some(step as u8);
+                        }
+                    }
                     let journey = world
                         .trip
                         .as_ref()
@@ -2252,6 +2377,8 @@ impl App {
                     let species = content.species.get(&pet.species);
                     let appearance = if imitating {
                         " · 正在模仿伊布"
+                    } else if species.is_some_and(|s| s.sprite.starts_with("companion_")) {
+                        " · 代用外观"
                     } else if species.is_none() || pet.species == EEVEE && self.eevee.is_none() {
                         " · 暂用露芽外观"
                     } else {
@@ -2265,6 +2392,11 @@ impl App {
                         .favorite_place()
                         .map_or(String::new(), |r| format!(" · 常去{}", r.name()));
                     head.line = format!("{action}{appearance} · 喜欢{dish}{place}");
+                    let cracking = head.hatching.is_some_and(|step| step < 9);
+                    if cracking {
+                        head.kicker = "孵蛋屋".into();
+                        head.line = "蛋壳动起来了……".into();
+                    }
                     let status = views::StatusBody {
                         vitals: [stats.satiety, stats.energy, stats.cleanliness, stats.mood]
                             .map(|v| v.round() as i32),
@@ -2294,7 +2426,9 @@ impl App {
                         mood: pet.mood().into(),
                         response: journey.map_or_else(
                             || {
-                                if notice.is_empty() {
+                                if cracking {
+                                    "咔嚓，咔嚓……".into()
+                                } else if notice.is_empty() {
                                     pet.response.clone()
                                 } else {
                                     notice.clone()
@@ -2643,6 +2777,63 @@ impl App {
                 }
                 Page::House => {
                     views::sync(w, NEXT, pets > 1, None);
+                    let label = if world
+                        .eggs
+                        .iter()
+                        .any(|egg| egg.remaining(world.cursor) == 0)
+                    {
+                        "孵蛋屋 · 可孵化".to_owned()
+                    } else {
+                        format!("孵蛋屋 {}/{}", world.eggs.len(), eggs::CAPACITY)
+                    };
+                    views::sync(w, NURSERY, true, Some(&label));
+                }
+                Page::Nursery => {
+                    let selected = world.eggs.get(self.journal_page);
+                    let ready = selected.is_some_and(|e| e.remaining(world.cursor) == 0);
+                    for i in 0..eggs::CAPACITY {
+                        let egg = world.eggs.get(i);
+                        let label = egg.map_or_else(
+                            || format!("蛋窝 {} · 空位", i + 1),
+                            |egg| {
+                                let left = egg.remaining(world.cursor);
+                                let state = if left == 0 {
+                                    "可以孵化".into()
+                                } else {
+                                    format!("{:02}:{:02}", left / 60, left % 60)
+                                };
+                                format!("{} · {state}", egg.origin.name())
+                            },
+                        );
+                        views::sync(w, SLOT + i, egg.is_some(), Some(&label));
+                    }
+                    views::sync(w, views::NAME_INPUT as usize, selected.is_some(), None);
+                    views::sync(
+                        w,
+                        HATCH,
+                        ready,
+                        Some(if ready {
+                            "迎接新伙伴"
+                        } else if selected.is_some() {
+                            "正在孵化"
+                        } else {
+                            "等待旅行带回蛋"
+                        }),
+                    );
+                }
+                Page::Adopt if pets == 0 => {
+                    let selected =
+                        SendMessageW(GetDlgItem(w, views::ADOPT_LIST), CB_GETCURSEL, 0, 0);
+                    views::sync(
+                        w,
+                        CONFIRM,
+                        true,
+                        Some(if selected == 3 {
+                            "立即孵化"
+                        } else {
+                            "确认领养"
+                        }),
+                    );
                 }
                 Page::Bag => {
                     views::sync(w, PACK, pets > 0, Some(pack_label));
@@ -2713,6 +2904,24 @@ impl App {
     fn sync_animals(&mut self, now: Instant) -> io::Result<()> {
         let foot = self.first_foot();
         let settings = &self.session.settings;
+        // Keep the selected hatchling on screen without increasing the display limit.
+        let selected = self
+            .selected
+            .and_then(|id| self.session.world.pets.iter().position(|p| p.id == id));
+        let slot = |i: usize| {
+            if let Some(index) =
+                selected.filter(|&n| n >= settings.visible_pets && settings.visible_pets > 0)
+            {
+                let last = settings.visible_pets - 1;
+                if i == index {
+                    return last;
+                }
+                if i == last {
+                    return index;
+                }
+            }
+            i
+        };
         let hide_app = if settings.hidden_apps.is_empty() || self.smoke.is_some() {
             false
         } else {
@@ -2732,13 +2941,15 @@ impl App {
                 .pets
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| *i < settings.visible_pets)
+                .filter(|(i, _)| slot(*i) < settings.visible_pets)
             {
                 if let std::collections::btree_map::Entry::Vacant(entry) =
                     self.animals.entry(pet.id)
                 {
-                    let placed =
-                        constrain((foot.0 - (i as i32 * 110), foot.1), work_area(foot).work);
+                    let placed = constrain(
+                        (foot.0 - (slot(i) as i32 * 110), foot.1),
+                        work_area(foot).work,
+                    );
                     entry.insert(Animal::new(
                         pet.id,
                         placed,
@@ -2753,7 +2964,7 @@ impl App {
             let area = work_area(self.animals.get(&pet.id).map_or(foot, |a| a.foot));
             let hide = settings.hidden
                 || settings.focus
-                || i >= settings.visible_pets
+                || slot(i) >= settings.visible_pets
                 || self.smoke == Some(Smoke::Hidden)
                 || hide_app
                 || (self.smoke.is_none() && settings.hide_fullscreen && screen_fullscreen(area));
@@ -3454,10 +3665,73 @@ mod tests {
         assert!(reloaded.settings.hidden);
         assert_eq!(reloaded.world.pet(id).unwrap().name, "测试伊布");
         assert_eq!(reloaded.world.quantity("berry"), 2);
+        check_hatching()?;
         quick::exercise_shortcuts()?;
         leaving_and_returning_are_visible()?;
         neighbors_meet_on_the_desktop()?;
         ditto_play_flow()?;
+        Ok(())
+    }
+
+    fn check_hatching() -> io::Result<()> {
+        let temp = crate::regression::Temp::new();
+        let session = Session::open(Store::open(&temp.0)?)?;
+        let controller = control_window(TITLE, WS_OVERLAPPED, 1, 1)?;
+        let mut app = App::start(controller, session, Some(Smoke::Static), &temp.0)?;
+        for index in 0..4 {
+            app.command(PICK + index)?;
+            let panel = app.panel.as_ref().unwrap();
+            assert_eq!(panel.adoption().unwrap().1, panel.species[index]);
+        }
+        unsafe {
+            SetWindowTextW(app.panel.as_ref().unwrap().name, wide("小星").as_ptr());
+        }
+        app.command(CONFIRM)?;
+        assert_eq!(app.panel.as_ref().unwrap().page, Page::Status);
+        let at = app.hatching.unwrap().1;
+        for tick in [0, 5, 10, 20, 23] {
+            app.update_panel(at + Duration::from_millis(tick * 90));
+            let panel = app.panel.as_ref().unwrap();
+            assert_eq!(panel.view.head.hatching.is_some(), tick < 22);
+            assert!(unsafe { views::capture(panel.window.0) }.is_some());
+        }
+        assert_eq!(app.session.world.pets.len(), 1);
+        assert_eq!(app.session.world.diary[0].kind, "hatch");
+        let id = app.selected.unwrap();
+        app.session.world.egg_misses = 5;
+        app.session
+            .change(|w, c| {
+                w.pack_meal("berry", c)?;
+                w.invite(id)
+            })
+            .map_err(io::Error::other)?;
+        let start = app.session.world.cursor;
+        app.session.advance(start + 60, false, 30, None)?;
+        let due = app.session.world.trip.as_ref().unwrap().returns;
+        app.session.advance(due, false, 30, None)?;
+        app.command(NURSERY)?;
+        assert!(app.issue(HATCH).is_err());
+        app.session
+            .advance(due + eggs::INCUBATION, true, 30, None)?;
+        app.update_panel(Instant::now());
+        let panel = app.panel.as_ref().unwrap();
+        unsafe {
+            assert_ne!(
+                windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(GetDlgItem(
+                    panel.window.0,
+                    HATCH as i32
+                )),
+                0
+            );
+            SetWindowTextW(panel.name, wide("小月").as_ptr());
+        }
+        app.command(HATCH)?;
+        app.session.settings.visible_pets = 1;
+        app.sync_animals(Instant::now())?;
+        assert_eq!(app.session.world.pets.len(), 2);
+        assert!(app.animals[&app.selected.unwrap()].visible);
+        assert!(app.session.world.eggs.is_empty());
+        assert_eq!(app.panel.as_ref().unwrap().page, Page::Status);
         Ok(())
     }
 
@@ -3468,7 +3742,7 @@ mod tests {
             (r.left, r.top)
         };
         for _ in 0..app.session.themes.list.len() {
-            for command in [HOUSE, BAG, JOURNAL, DEX, SETTINGS, ADOPT, STATUS] {
+            for command in [HOUSE, NURSERY, BAG, JOURNAL, DEX, SETTINGS, ADOPT, STATUS] {
                 app.command(command)?;
                 let panel = app.panel.as_ref().unwrap();
                 unsafe {
@@ -3754,7 +4028,11 @@ mod tests {
         let controller = control_window(TITLE, WS_OVERLAPPED, 1, 1)?;
         let session = Session::open(Store::open(&temp.0)?)?;
         let mut app = App::start(controller, session, Some(Smoke::Static), &eevee_dir)?;
-        let eevee = adopt_from_panel(&mut app, EEVEE, "毛毛")?;
+        let eevee = app
+            .session
+            .change(|w, c| w.adopt("毛毛", EEVEE, c))
+            .map_err(io::Error::other)?;
+        app.selected = Some(eevee);
         let ditto = adopt_from_panel(&mut app, DITTO, "小百")?;
         assert_eq!(app.session.world.quantity("berry"), 3);
         app.smoke = None;
@@ -3986,6 +4264,23 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
             next_save = now + Duration::from_secs(75);
         }
         let mut deadline = next_window.min(next_life);
+        if let Some((id, start)) = app.hatching {
+            let elapsed = now.saturating_duration_since(start).as_millis();
+            if elapsed >= 1980
+                || app.selected != Some(id)
+                || app.session.settings.paused
+                || app.panel.as_ref().is_none_or(|p| p.page != Page::Status)
+            {
+                app.hatching = None;
+                app.update_panel(now);
+            } else {
+                let frame = (elapsed / 90) as u8;
+                if app.panel.as_ref().and_then(|p| p.view.head.hatching) != Some(frame) {
+                    app.update_panel(now);
+                }
+                deadline = deadline.min(start + Duration::from_millis((u64::from(frame) + 1) * 90));
+            }
+        }
         if smoke.is_none() {
             deadline = deadline.min(next_save);
         }
@@ -4060,6 +4355,22 @@ pub(crate) fn preview(out: &Path) -> io::Result<()> {
         let mut session = Session::open(Store::open(&data)?)?;
         let start = storage::now() - 6 * 3600;
         session.world = World::new(start);
+        {
+            let controller = control_window(TITLE, WS_OVERLAPPED, 1, 1)?;
+            let mut first_run = App::start(controller, session, Some(Smoke::Static), &eevee_dir)?;
+            for (index, name) in ["starter", "fire", "water", "egg"].iter().enumerate() {
+                first_run.command(PICK + index)?;
+                let panel = first_run.panel.as_ref().unwrap();
+                if let Some((w, h, pixels)) = unsafe { views::capture(panel.window.0) } {
+                    std::fs::write(
+                        out.join(format!("first-{name}.bmp")),
+                        views::bmp(w, h, &pixels),
+                    )?;
+                }
+            }
+        }
+        let mut session = Session::open(Store::open(&data)?)?;
+        session.world = World::new(start);
         let first = if AnimationSet::load(&eevee_dir).is_ok() {
             EEVEE
         } else {
@@ -4074,6 +4385,7 @@ pub(crate) fn preview(out: &Path) -> io::Result<()> {
             .map_err(io::Error::other)?;
         let _ = world.care(pet, Care::Feed(Food::Berry), content);
         let _ = world.care(pet, Care::Bath, content);
+        world.egg_misses = eggs::GUARANTEE - 1;
         for _ in 0..2 {
             world
                 .pack_meal("berry", content)
@@ -4099,6 +4411,7 @@ pub(crate) fn preview(out: &Path) -> io::Result<()> {
             (STATUS, "1-status"),
             (PROFILE, "1-profile"),
             (HOUSE, "2-house"),
+            (NURSERY, "2-nursery"),
             (BAG, "3-bag"),
             (JOURNAL, "4-journal"),
             (DEX, "5-dex"),

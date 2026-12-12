@@ -311,7 +311,20 @@ fn validate(w: &World) -> io::Result<()> {
         || !time(w.ready_at)
         || w.invited
             .is_some_and(|id| !ids.contains(&id) || w.packed.is_none() || w.trip.is_some())
-        || w.pets.len() > valid_pet_limit()
+        || w.pets.len() + w.eggs.len() > valid_pet_limit()
+        || w.eggs.len() > crate::game::eggs::CAPACITY
+        || w.egg_misses >= crate::game::eggs::GUARANTEE
+        || w.eggs.iter().enumerate().any(|(i, e)| {
+            !time(e.found_at)
+                || e.found_at > w.cursor
+                || e.trip == 0
+                || e.trip > w.serial
+                || !ids.contains(&e.finder)
+                || ids.contains(&e.trip)
+                || w.trip.as_ref().is_some_and(|t| t.id == e.trip)
+                || w.eggs[..i].iter().any(|other| other.trip == e.trip)
+                || !crate::game::eggs::eligible(&e.species)
+        })
         || w.mess.len() > valid_mess_limit()
         || ids.len() != w.pets.len()
         || mess.len() != w.mess.len()

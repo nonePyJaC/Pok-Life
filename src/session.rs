@@ -62,9 +62,13 @@ impl Session {
     }
 
     pub fn adoptable_species(&self, eevee_ready: bool) -> Vec<String> {
-        let first_adoption = self.world.pets.is_empty();
-        if first_adoption && eevee_ready {
-            return vec![EEVEE.into()];
+        use crate::game::eggs::{MYSTERY, STARTERS};
+        if self.world.pets.is_empty() {
+            return STARTERS
+                .into_iter()
+                .chain([MYSTERY])
+                .map(str::to_owned)
+                .collect();
         }
         self.content
             .species
@@ -80,7 +84,7 @@ impl Session {
                     false
                 }
                 EEVEE => eevee_ready,
-                DITTO => !first_adoption,
+                key if self.content.species[key].sprite.starts_with("companion_") => false,
                 _ => true,
             })
             .cloned()

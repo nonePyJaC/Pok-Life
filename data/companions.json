@@ -1,0 +1,19 @@
+{
+  "bulbasaur": {"dex":1,"name":"妙蛙种子","sprite":"companion_1","activity":45,"sociability":65,"appetite":55,"evolution":{"into":"ivysaur","experience":48,"bond":16},"source":"原创代用外观 · 安装同名资源包可替换"},
+  "ivysaur": {"dex":2,"name":"妙蛙草","sprite":"companion_2","activity":45,"sociability":60,"appetite":60,"evolution":{"into":"venusaur","experience":96,"bond":32},"source":"原创代用外观 · 安装同名资源包可替换"},
+  "venusaur": {"dex":3,"name":"妙蛙花","sprite":"companion_3","activity":30,"sociability":55,"appetite":70,"source":"原创代用外观 · 安装同名资源包可替换"},
+  "charmander": {"dex":4,"name":"小火龙","sprite":"companion_4","activity":70,"sociability":55,"appetite":55,"evolution":{"into":"charmeleon","experience":48,"bond":16},"source":"原创代用外观 · 安装同名资源包可替换"},
+  "charmeleon": {"dex":5,"name":"火恐龙","sprite":"companion_5","activity":75,"sociability":40,"appetite":60,"evolution":{"into":"charizard","experience":108,"bond":36},"source":"原创代用外观 · 安装同名资源包可替换"},
+  "charizard": {"dex":6,"name":"喷火龙","sprite":"companion_6","activity":80,"sociability":45,"appetite":65,"source":"原创代用外观 · 安装同名资源包可替换"},
+  "squirtle": {"dex":7,"name":"杰尼龟","sprite":"companion_7","activity":60,"sociability":70,"appetite":50,"evolution":{"into":"wartortle","experience":48,"bond":16},"source":"原创代用外观 · 安装同名资源包可替换"},
+  "wartortle": {"dex":8,"name":"卡咪龟","sprite":"companion_8","activity":60,"sociability":60,"appetite":55,"evolution":{"into":"blastoise","experience":108,"bond":36},"source":"原创代用外观 · 安装同名资源包可替换"},
+  "blastoise": {"dex":9,"name":"水箭龟","sprite":"companion_9","activity":45,"sociability":55,"appetite":65,"source":"原创代用外观 · 安装同名资源包可替换"},
+  "caterpie": {"dex":10,"name":"绿毛虫","sprite":"companion_10","activity":30,"sociability":55,"appetite":80,"evolution":{"into":"metapod","experience":21,"bond":7},"source":"原创代用外观 · 安装同名资源包可替换"},
+  "metapod": {"dex":11,"name":"铁甲蛹","sprite":"companion_11","activity":5,"sociability":40,"appetite":30,"evolution":{"into":"butterfree","experience":30,"bond":10},"source":"原创代用外观 · 安装同名资源包可替换"},
+  "butterfree": {"dex":12,"name":"巴大蝶","sprite":"companion_12","activity":70,"sociability":65,"appetite":45,"source":"原创代用外观 · 安装同名资源包可替换"},
+  "pidgey": {"dex":16,"name":"波波","sprite":"companion_16","activity":65,"sociability":55,"appetite":45,"evolution":{"into":"pidgeotto","experience":54,"bond":18},"source":"原创代用外观 · 安装同名资源包可替换"},
+  "pidgeotto": {"dex":17,"name":"比比鸟","sprite":"companion_17","activity":75,"sociability":50,"appetite":50,"evolution":{"into":"pidgeot","experience":108,"bond":36},"source":"原创代用外观 · 安装同名资源包可替换"},
+  "pidgeot": {"dex":18,"name":"大比鸟","sprite":"companion_18","activity":80,"sociability":50,"appetite":50,"source":"原创代用外观 · 安装同名资源包可替换"},
+  "rattata": {"dex":19,"name":"小拉达","sprite":"companion_19","activity":85,"sociability":45,"appetite":75,"evolution":{"into":"raticate","experience":60,"bond":20},"source":"原创代用外观 · 安装同名资源包可替换"},
+  "raticate": {"dex":20,"name":"拉达","sprite":"companion_20","activity":70,"sociability":35,"appetite":85,"source":"原创代用外观 · 安装同名资源包可替换"}
+}

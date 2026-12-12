@@ -215,6 +215,83 @@ impl AnimationSet {
     }
 
     #[cfg(any(windows, test))]
+    pub fn companion(n: u16) -> Self {
+        // Original placeholders carry an elemental motif until a local pack is installed.
+        let (dark, light, emblem, crown) = match n {
+            1..=3 => (
+                0x166951u32,
+                0x58c994u32,
+                0xc8ef6au32,
+                [".......GG..", "....GGGyg..", "...GygyG...", "....GGG...."],
+            ),
+            4..=6 => (
+                0x9f3831,
+                0xff8653,
+                0xffda50,
+                [".....G.....", "....GgG....", "...GgygG...", "....GyG...."],
+            ),
+            7..=9 => (
+                0x255691,
+                0x57bef1,
+                0xb8fffa,
+                [".....G.....", "....GyG....", "...GyggG...", "....GGG...."],
+            ),
+            10..=12 => (
+                0x566929,
+                0xbadc5d,
+                0xffdc75,
+                ["...G...G...", "...y...y...", "....G.G....", "....GGG...."],
+            ),
+            16..=18 => (
+                0x9b5c42,
+                0xe6b779,
+                0xffea8e,
+                ["...........", "....GGG....", "...GyyyG...", "....GGG...."],
+            ),
+            _ => (
+                0x734088,
+                0xc599e4,
+                0xffb8cf,
+                ["...........", "...G...G...", "..GyG.GyG..", "...GGGGG..."],
+            ),
+        };
+        let mut art = Self::original(false);
+        for (&pose, clip) in &mut art.0 {
+            for frame in &mut clip.frames {
+                for (i, px) in frame.pixels.chunks_exact_mut(4).enumerate() {
+                    let color = if pose != Pose::Sleep && i < 44 {
+                        match crown[i / 11].as_bytes()[i % 11] {
+                            b'G' => dark,
+                            b'g' => light,
+                            b'y' => emblem,
+                            _ => {
+                                px.fill(0);
+                                continue;
+                            }
+                        }
+                    } else {
+                        match px[0] {
+                            60 | 94 => dark,
+                            137 => light,
+                            174 => 0xfffae5,
+                            _ => continue,
+                        }
+                    };
+                    px.copy_from_slice(&(color | 0xff000000).to_le_bytes());
+                }
+                *frame = Frame::new(
+                    frame.width,
+                    frame.height,
+                    frame.anchor,
+                    frame.millis,
+                    std::mem::take(&mut frame.pixels),
+                );
+            }
+        }
+        art
+    }
+
+    #[cfg(any(windows, test))]
     pub fn original(bloom: bool) -> Self {
         let mut clips = BTreeMap::new();
         for pose in Pose::ALL {

@@ -13,6 +13,7 @@ pub(super) enum Icon {
     Broom,
     Bed,
     Toy,
+    Egg,
     Plant,
     Pack,
     House,
@@ -150,6 +151,21 @@ fn glyph(icon: Icon) -> Glyph {
                 "..........",
             ],
             [0xc27f8e, 0, 0x8a6440],
+        ),
+        Egg => (
+            [
+                "....kk....",
+                "...kwwk...",
+                "..kwwaak..",
+                "..kwwbak..",
+                ".kawwwwwk.",
+                ".kbwwwaak.",
+                ".kwwwaaak.",
+                ".kcwwwcbk.",
+                "..kcccck..",
+                "...kkkk...",
+            ],
+            [0x53bfa6, 0x388271, 0xf6d494],
         ),
         Toy => (
             [
@@ -579,9 +595,9 @@ mod tests {
     fn every_icon_is_a_ten_by_ten_grid() {
         use Icon::*;
         for icon in [
-            Berry, Bento, Rice, Bowl, Bath, Broom, Bed, Toy, Plant, Pack, House, Book, Dex, Gear,
-            Heart, Seed, Pebble, Glass, Shell, Leaf, Ember, Bolt, Paper, Stamp, Postcard, Swap,
-            Cancel, Plus, Star, Left, Right,
+            Berry, Bento, Rice, Bowl, Bath, Broom, Bed, Toy, Egg, Plant, Pack, House, Book, Dex,
+            Gear, Heart, Seed, Pebble, Glass, Shell, Leaf, Ember, Bolt, Paper, Stamp, Postcard,
+            Swap, Cancel, Plus, Star, Left, Right,
         ] {
             let g = glyph(icon);
             assert!(

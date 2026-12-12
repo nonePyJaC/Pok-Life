@@ -328,8 +328,12 @@ fn ditto_resource_pack_uses_the_existing_adoption_and_save_flow() -> io::Result<
     install_ditto_fixture(&temp.0)?;
     let store = Store::open(&temp.0)?;
     let mut session = Session::open(store)?;
-    assert_eq!(session.adoptable_species(true), [EEVEE]);
-    assert_eq!(session.adoptable_species(false), ["sprout"]);
+    for ready in [true, false] {
+        assert_eq!(
+            session.adoptable_species(ready),
+            ["bulbasaur", "charmander", "squirtle", "@first"]
+        );
+    }
     let eevee = session
         .change(|world, content| world.adopt("毛毛", EEVEE, content))
         .unwrap();
@@ -1103,4 +1107,108 @@ fn preferred_toy_and_soap_change_care_and_home_has_a_cooldown() {
     w.pets[0].stats.health = 32.;
     w.advance(START + 46, &c, false, false, 30, None);
     assert_ne!(w.pets[0].activity, Activity::Home);
+}
+
+#[test]
+fn starters_are_exclusive_and_each_can_grow() {
+    use crate::game::eggs::*;
+    let c = Content::default();
+    for key in STARTERS {
+        let mut w = World::new(START);
+        assert!(w.start_with("伙伴", "eevee", &c).is_err());
+        let id = w.start_with("伙伴", key, &c).unwrap();
+        assert_eq!(w.pet(id).unwrap().species, key);
+        assert!(w.start_with("伙伴", MYSTERY, &c).is_err());
+        assert_eq!(w.quantity("berry"), 3);
+        w.pets[0].experience = 100;
+        w.pets[0].bond = 100;
+        w.care(id, Care::Pet, &c).unwrap();
+        assert_eq!(
+            w.pets[0].species,
+            c.species[key].evolution.as_ref().unwrap().into
+        );
+    }
+}
+
+#[test]
+fn travel_egg_is_shared_and_hatches_once_after_offline_time() -> io::Result<()> {
+    use crate::game::eggs::*;
+    let (c, mut w, id) = family();
+    let second = w.adopt("二宝", "sprout", &c).unwrap();
+    w.egg_misses = GUARANTEE - 1;
+    w.pack_meal("berry", &c).unwrap();
+    w.invite(id).unwrap();
+    w.advance(START + 60, &c, false, false, 30, None);
+    let trip = w.trip.as_mut().unwrap();
+    trip.party = vec![id, second];
+    let (due, trip_id) = (trip.returns, trip.id);
+    let mut offline = w.clone();
+    w.advance(due, &c, false, false, 30, None);
+    assert_eq!(w.eggs.len(), 1);
+    assert_eq!(w.egg_misses, 0);
+    assert_eq!(
+        w.diary
+            .iter()
+            .filter(|e| e.receipt.as_ref().is_some_and(|r| r.contains("旅行蛋")))
+            .count(),
+        2
+    );
+    let species = w.eggs[0].species.clone();
+    assert!(w.hatch(trip_id, "未到时间", &c).is_err());
+    offline.advance(due + INCUBATION, &c, false, true, 30, None);
+    assert_eq!(offline.eggs[0].species, species);
+    let tmp = Temp::new();
+    let store = Store::open(&tmp.0)?;
+    store.save(&w)?;
+    let (mut w, _) = store.load()?;
+    w.advance(due + INCUBATION, &c, false, true, 30, None);
+    assert!(w.hatch(trip_id, " ", &c).is_err());
+    assert_eq!(w.eggs.len(), 1);
+    let hatchling = w.hatch(trip_id, "小雨", &c).unwrap();
+    assert_eq!(w.pet(hatchling).unwrap().species, species);
+    assert_eq!(w.closest_friend(hatchling), Some(("露露", 5)));
+    assert!(w.hatch(trip_id, "再来一次", &c).is_err());
+    store.save(&w)?;
+    let (w, _) = store.load()?;
+    assert!(w.eggs.is_empty());
+    assert_eq!(w.pets.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn older_saves_keep_pets_and_failed_hatching_keeps_the_egg() -> io::Result<()> {
+    use crate::game::eggs::*;
+    let (c, mut w, id) = family();
+    let tmp = Temp::new();
+    let mut old = serde_json::to_value(&w)?;
+    old["schema_version"] = serde_json::json!(7);
+    for key in ["eggs", "egg_misses"] {
+        old.as_object_mut().unwrap().remove(key);
+    }
+    fs::write(tmp.0.join("save.json"), serde_json::to_vec(&old)?)?;
+    let store = Store::open(&tmp.0)?;
+    let (upgraded, _) = store.load()?;
+    assert_eq!(upgraded.pets[0].id, id);
+    assert!(upgraded.eggs.is_empty());
+    assert_eq!(upgraded.egg_misses, 0);
+    w.pack_meal("berry", &c).unwrap();
+    w.invite(id).unwrap();
+    w.egg_misses = GUARANTEE - 1;
+    w.advance(START + 60, &c, false, false, 30, None);
+    let trip = w.trip.as_ref().unwrap();
+    let (at, key) = (trip.returns + INCUBATION, trip.id);
+    w.advance(at, &c, false, true, 30, None);
+    store.save(&w)?;
+    let mut bad = w.clone();
+    bad.eggs.push(w.eggs[0].clone());
+    assert!(store.save(&bad).is_err());
+    let mut session = Session::open(store)?;
+    let path = tmp.0.join("save.backup.json");
+    fs::remove_file(&path)?;
+    fs::create_dir(&path)?;
+    assert!(session.change(|w, c| w.hatch(key, "小雪", c)).is_err());
+    assert_eq!(session.world.eggs.len(), 1);
+    assert_eq!(session.world.pets.len(), 1);
+    assert_eq!(session.store.load()?.0.eggs[0].trip, key);
+    Ok(())
 }

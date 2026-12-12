@@ -10,7 +10,8 @@ const MAX_PETS: usize = 8;
 const MAX_MESS: usize = 5;
 #[cfg(any(windows, test))]
 const MAX_NOTES: usize = 400;
-pub(crate) const SAVE_VERSION: u32 = 7;
+pub(crate) const SAVE_VERSION: u32 = 8;
+pub(crate) mod eggs;
 mod life;
 pub(crate) use life::Memory;
 #[cfg(any(windows, test))]
@@ -255,6 +256,10 @@ pub(crate) struct World {
     pub pets: Vec<Pet>,
     pub cursor: i64,
     pub serial: u64,
+    #[serde(default)]
+    pub eggs: Vec<eggs::Egg>,
+    #[serde(default)]
+    pub egg_misses: u8,
     pub inventory: BTreeMap<String, u32>,
     #[serde(default)]
     pub coins: u32,
@@ -330,6 +335,8 @@ impl World {
             pets: Vec::new(),
             cursor: now,
             serial: 0,
+            eggs: Vec::new(),
+            egg_misses: 0,
             inventory: BTreeMap::new(),
             coins: 0,
             protected: BTreeSet::new(),
@@ -370,12 +377,22 @@ impl World {
     }
 
     pub fn adopt(&mut self, name: &str, species: &str, content: &Content) -> Result<u64, String> {
+        self.welcome(name, species, content, None)
+    }
+
+    fn welcome(
+        &mut self,
+        name: &str,
+        species: &str,
+        content: &Content,
+        origin: Option<&str>,
+    ) -> Result<u64, String> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 24 || name.chars().any(char::is_control) {
             return Err("请输入 1–24 个字符作为名字。".into());
         }
-        if self.pets.len() >= MAX_PETS {
-            return Err("家里已经有 8 只宠物。".into());
+        if self.pets.len() + self.eggs.len() >= MAX_PETS {
+            return Err("小屋的 8 个位置已满，孵化中的蛋也会预留位置。".into());
         }
         let species_data = content.species.get(species).ok_or("找不到物种配置。")?;
         if self.pets.is_empty() {
@@ -413,11 +430,15 @@ impl World {
             .entry(species.into())
             .or_insert(Dex {
                 first_seen: self.cursor,
-                place: "桌面".into(),
+                place: origin.unwrap_or("桌面").into(),
                 ..Dex::default()
             })
             .adopted = true;
-        self.record(content, id, "adopt", "桌面", true, None, self.cursor);
+        if let Some(place) = origin {
+            self.record(content, id, "hatch", place, true, None, self.cursor);
+        } else {
+            self.record(content, id, "adopt", "桌面", true, None, self.cursor);
+        }
         Ok(id)
     }
 
@@ -1317,6 +1338,7 @@ impl World {
         self.visited.insert(trip.destination);
         self.receive(reward, 1, trip.destination.name(), trip.returns);
         self.receive("berry", 1, trip.destination.name(), trip.returns);
+        let found_egg = self.find_egg(&trip, content);
         for id in &trip.party {
             let Ok(pet) = self.pet(*id) else { continue };
             let d = trip.destination.data();
@@ -1343,7 +1365,8 @@ impl World {
             if trip.party.len() > 1 {
                 text.push_str(" 今天有朋友同行。");
             }
-            text.push_str(&format!("\n带回：{keepsakes}。"));
+            let extra = if found_egg { "，旅行蛋 ×1" } else { "" };
+            text.push_str(&format!("\n带回：{keepsakes}{extra}。"));
             let encounter = content.entry(
                 &trip.encounter().note,
                 &pet.name,
@@ -1366,6 +1389,9 @@ impl World {
                     content.loot_label("berry", 1)
                 ));
             }
+            if found_egg {
+                receipt.push_str("\n旅行蛋 ×1 · 去小屋的孵蛋屋看看");
+            }
             self.record(
                 content,
                 *id,
@@ -1387,7 +1413,11 @@ impl World {
             let newly_opened: Vec<_> = Route::all()
                 .filter(|r| r.accessible(pet) && !before.contains(r))
                 .collect();
-            pet.response = format!("从{}带回了{}。", trip.destination.name(), reward_name);
+            pet.response = format!(
+                "从{}带回了{}{extra}。",
+                trip.destination.name(),
+                reward_name
+            );
             self.evolve(*id, content);
             if let Some(gift) = WallGift::ALL
                 .into_iter()
@@ -1467,7 +1497,7 @@ impl World {
             }
         }
         // Milestones stay forever; other important notes (trip stages, postcards) are capped.
-        let keep = |e: &Entry| matches!(e.kind.as_str(), "adopt" | "evolve");
+        let keep = |e: &Entry| matches!(e.kind.as_str(), "adopt" | "hatch" | "evolve");
         let excess = self
             .diary
             .iter()

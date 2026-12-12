@@ -81,6 +81,25 @@ pub(super) fn buttons(page: Page, tabs: bool) -> Vec<Button> {
     } else {
         Vec::new()
     };
+    if page == Page::Adopt && !tabs {
+        for (i, (label, icon)) in [
+            ("妙蛙种子", Leaf),
+            ("小火龙", Ember),
+            ("杰尼龟", Shell),
+            ("随机蛋", Egg),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            list.push(b(
+                PICK + i,
+                label,
+                grid4(i as i32, 126, 40),
+                Tab,
+                Some(icon),
+            ));
+        }
+    }
     list.extend(match page {
         Page::Status => vec![
             b(PROFILE, "个性档案", [320, 248, 104, 28], Plain, None),
@@ -94,6 +113,7 @@ pub(super) fn buttons(page: Page, tabs: bool) -> Vec<Button> {
             b(ADOPT, "领养", grid4(3, 428, 34), Plain, Some(Plus)),
         ],
         Page::House => vec![
+            b(NURSERY, "孵蛋屋", [438, 382, 146, 40], Tool, Some(Egg)),
             b(
                 FACILITIES,
                 "日常照顾",
@@ -170,6 +190,18 @@ pub(super) fn buttons(page: Page, tabs: bool) -> Vec<Button> {
             ));
             v
         }
+        Page::Nursery => vec![
+            b(SLOT, "蛋窝 1", [320, 176, 264, 40], Tab, Some(Egg)),
+            b(SLOT + 1, "蛋窝 2", [320, 224, 264, 40], Tab, Some(Egg)),
+            b(SLOT + 2, "蛋窝 3", [320, 272, 264, 40], Tab, Some(Egg)),
+            b(
+                HATCH,
+                "迎接新伙伴",
+                [320, 414, 264, 46],
+                Primary,
+                Some(Heart),
+            ),
+        ],
         Page::Adopt => vec![b(
             CONFIRM,
             "确认领养",
@@ -184,6 +216,7 @@ pub(super) fn buttons(page: Page, tabs: bool) -> Vec<Button> {
 pub(super) fn inputs(page: Page) -> Option<[i32; 4]> {
     match page {
         Page::Adopt => Some([326, 220, 252, 24]),
+        Page::Nursery => Some([326, 358, 252, 24]),
         Page::Settings => Some([22, 391, 398, 24]),
         _ => None,
     }
@@ -191,7 +224,9 @@ pub(super) fn inputs(page: Page) -> Option<[i32; 4]> {
 pub(super) const DROPDOWN: [i32; 4] = [320, 284, 264, 220];
 
 fn spec(page: Page, id: usize) -> Option<Button> {
-    buttons(page, true).into_iter().find(|b| b.id == id)
+    buttons(page, !(PICK..=PICK_EGG).contains(&id))
+        .into_iter()
+        .find(|b| b.id == id)
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -200,6 +235,7 @@ pub(super) struct Head {
     pub title: String,
     pub line: String,
     pub portrait: Option<Portrait>,
+    pub hatching: Option<u8>,
     pub notice: String,
 }
 
@@ -299,6 +335,10 @@ pub(super) enum Body {
         notices: Vec<String>,
     },
     Adopt(Vec<Choice>),
+    Nursery {
+        nest: Option<(String, i64)>,
+        selected: usize,
+    },
 }
 
 pub(super) struct View {
@@ -377,7 +417,7 @@ pub(super) unsafe fn layout(w: HWND, dpi: u32, page: Page) {
             MoveWindow(child, scale(x), scale(y), scale(width), scale(height), 1);
         }
     };
-    for button in buttons(page, true) {
+    for button in buttons(page, GetDlgItem(w, PICK as i32).is_null()) {
         place(button.id as i32, button.at);
     }
     let font = CreateFontW(
@@ -508,6 +548,7 @@ unsafe fn draw_view(p: &Paint, v: &View, selected: usize) {
         } => dex(p, &v.theme, cards, *found, *total),
         Body::Settings { apps, dir, notices } => settings(p, &v.theme, apps, dir, notices),
         Body::Adopt(choices) => adopt(p, &v.theme, choices, selected),
+        Body::Nursery { nest, .. } => nursery(p, &v.theme, nest.as_ref()),
     }
 }
 
@@ -516,7 +557,10 @@ unsafe fn header(p: &Paint, v: &View) {
     let pal = &t.palette;
     let h = &v.head;
     p.scenery(t, 0, 0);
-    if let Some(pic) = &h.portrait {
+    if let Some(frame @ 0..=8) = h.hatching {
+        let wobble = [0, 0, -3, 2, 0, 4, -4, 2, 0][frame as usize];
+        shell(p, 488 + wobble, 109, 5, frame >= 5);
+    } else if let Some(pic) = &h.portrait {
         p.portrait(
             pic,
             488,
@@ -526,6 +570,25 @@ unsafe fn header(p: &Paint, v: &View) {
             None,
             Some(mix(pal.frame.0, t.sky[t.sky.len() - 1].0, 120)),
         );
+    }
+    if let Some(frame @ 9..) = h.hatching {
+        let age = i32::from(frame - 9);
+        for side in [-1, 1] {
+            let spread = 40 + age * 2;
+            let y = 84 - 5 * age + age * age / 2;
+            if y < 108 {
+                p.fill(rect(488 + side * spread - 7, y, 15, 8), 0xffebb9);
+                p.fill(rect(488 + side * spread - 4, y - 4, 6, 5), 0xfff9e9);
+            }
+            p.icon(Icon::Star, 478 + side * spread, 40 - age, 2, pal.ink.0);
+            p.icon(
+                Icon::Star,
+                484 + side * (spread + 10),
+                66 - age,
+                1,
+                pal.ink.0,
+            );
+        }
     }
     p.text(
         &h.kicker,
@@ -831,7 +894,7 @@ unsafe fn house(p: &Paint, t: &Theme, h: &HouseBody) {
         }
         _ => {}
     }
-    bubble(p, t, &h.note, rect(16, 382, 568, 40));
+    bubble(p, t, &h.note, rect(16, 382, 414, 40));
 }
 
 unsafe fn bag(p: &Paint, t: &Theme, items: &[BagItem], line: &str) {
@@ -1104,6 +1167,116 @@ unsafe fn settings(p: &Paint, t: &Theme, apps: &str, dir: &str, notices: &[Strin
     }
 }
 
+unsafe fn shell(p: &Paint, x: i32, y: i32, d: i32, cracked: bool) {
+    let rows = [
+        "......kkkk......",
+        "....kkwwwwkk....",
+        "...kwwwwwwwak...",
+        "...kwwwwwaabk...",
+        "..kwwwwwaaabbk..",
+        "..kwwwwwwabbwk..",
+        ".kwwwawwwwwwcck.",
+        ".kwwaaawwwwwwck.",
+        ".kwaaabwwwwwwck.",
+        "kwwaabbwwwwaacck",
+        "kwwwwwwwwwaabbck",
+        "kwwwwwwwwwaaabck",
+        "kcwwwaawwwwbbcck",
+        ".kccabbwwwwccck.",
+        ".kcccccccccccck.",
+        "..kkcccccccckk..",
+        "....kkkkkkkk....",
+    ];
+    for (j, row) in rows.iter().enumerate() {
+        for (i, c) in row.bytes().enumerate() {
+            let rgb = match c {
+                b'k' => 0x453547,
+                b'w' => 0xfffcf2,
+                b'a' => 0x57c5a1,
+                b'b' => 0x328579,
+                b'c' => 0xf7d698,
+                _ => continue,
+            };
+            p.fill(
+                rect(x + (i as i32 - 8) * d, y + (j as i32 - 17) * d, d, d),
+                rgb,
+            );
+        }
+    }
+    if cracked {
+        for (j, dx) in [0, -1, 0, 1, 0, -1, -2, -1].into_iter().enumerate() {
+            p.fill(
+                rect(x + dx * d, y + (j as i32 - 17) * d, d + 1, d + 1),
+                0x574356,
+            );
+        }
+    }
+}
+
+unsafe fn egg_art(p: &Paint, t: &Theme, x: i32, y: i32, ready: bool) {
+    let pal = &t.palette;
+    p.ellipse(rect(x - 73, y - 10, 146, 26), 0x714831);
+    p.ellipse(rect(x - 69, y - 7, 138, 19), 0xc58753);
+    shell(p, x, y, 7, false);
+    for (dx, dy) in [(-56, -6), (-33, 1), (-8, -3), (16, 2), (39, -6)] {
+        p.fill(rect(x + dx, y + dy, 21, 6), 0xf7c871);
+    }
+    if ready {
+        p.icon(Icon::Star, x + 49, y - 111, 3, pal.ink.0);
+        p.icon(Icon::Star, x - 73, y - 72, 2, pal.ink.0);
+    }
+}
+
+unsafe fn nursery(p: &Paint, t: &Theme, nest: Option<&(String, i64)>) {
+    let pal = &t.palette;
+    p.frame(rect(16, 176, 288, 284), pal.frame.0, pal.card.0);
+    p.sky(t, rect(20, 180, 280, 172));
+    p.fill(rect(20, 320, 280, 32), pal.bars[1].0);
+    if let Some((origin, left)) = nest {
+        egg_art(p, t, 160, 329, *left == 0);
+        p.text(origin, rect(26, 363, 268, 22), 14, 600, pal.ink.0, CENTER);
+        p.bar(
+            rect(36, 398, 248, 8),
+            ((eggs::INCUBATION - left) * 100 / eggs::INCUBATION) as i32,
+            pal.accent.0,
+            pal.line.0,
+        );
+        let text = if *left == 0 {
+            "快听，蛋壳裂开了！".into()
+        } else {
+            format!("离线也能孵化 · 还需 {} 分 {} 秒", left / 60, left % 60)
+        };
+        p.text(&text, rect(24, 415, 272, 30), 13, 500, pal.muted.0, CENTER);
+    } else {
+        p.ellipse(rect(85, 304, 150, 29), 0x895b3f);
+        p.ellipse(rect(94, 308, 132, 17), 0xdca465);
+        p.icon(Icon::Leaf, 118, 216, 8, pal.ink.0);
+        p.text(
+            "等待一份旅途惊喜",
+            rect(26, 361, 268, 28),
+            17,
+            700,
+            pal.ink.0,
+            CENTER,
+        );
+        p.para(
+            "旅行归来可能捡到蛋。带回后自动孵化 10 分钟，离线也计时。",
+            rect(34, 399, 252, 52),
+            13,
+            pal.muted.0,
+        );
+    }
+    p.text(
+        "给新伙伴起名",
+        rect(320, 321, 264, 24),
+        14,
+        600,
+        pal.ink.0,
+        LEFT,
+    );
+    p.frame(rect(320, 352, 264, 36), pal.frame.0, pal.card.0);
+}
+
 unsafe fn adopt(p: &Paint, t: &Theme, choices: &[Choice], selected: usize) {
     let pal = &t.palette;
     p.frame(rect(16, 176, 288, 284), pal.frame.0, pal.card.0);
@@ -1111,10 +1284,32 @@ unsafe fn adopt(p: &Paint, t: &Theme, choices: &[Choice], selected: usize) {
     p.fill(rect(20, 330, 280, 30), pal.bars[1].0);
     p.ellipse(rect(80, 322, 160, 20), mix(pal.bars[1].0, 0, 60));
     let choice = choices.get(selected);
+    let starter = choices.last().is_some_and(|c| c.portrait.is_none());
+    let egg = choice.is_some_and(|c| c.portrait.is_none());
+    if egg {
+        egg_art(p, t, 160, 326, true);
+    }
     if let Some(pic) = choice.and_then(|c| c.portrait.as_ref()) {
         p.portrait(pic, 160, 334, 200, 130, None, None);
     }
-    if let Some(c) = choice {
+    if egg {
+        p.text(
+            "随机宝可梦蛋",
+            rect(28, 368, 262, 28),
+            18,
+            700,
+            pal.ink.0,
+            CENTER,
+        );
+        p.text(
+            "在蛋壳里悄悄动了一下……",
+            rect(28, 404, 262, 28),
+            13,
+            400,
+            pal.muted.0,
+            CENTER,
+        );
+    } else if let Some(c) = choice {
         p.text(&c.name, rect(28, 368, 264, 26), 18, 700, pal.ink.0, LEFT);
         p.text(
             &c.source,
@@ -1137,6 +1332,43 @@ unsafe fn adopt(p: &Paint, t: &Theme, choices: &[Choice], selected: usize) {
     }
     p.text("名字", rect(320, 188, 100, 24), 15, 700, pal.ink.0, LEFT);
     p.frame(rect(320, 214, 264, 36), pal.frame.0, pal.card.0);
+    if starter {
+        let title = [
+            "草系 · 妙蛙种子",
+            "火系 · 小火龙",
+            "水系 · 杰尼龟",
+            "随机蛋 · 确认即孵化",
+        ][selected.min(3)];
+        p.text(title, rect(320, 267, 264, 24), 17, 700, pal.ink.0, LEFT);
+        let desc = [
+            "乐意陪在你身边，也喜欢交朋友。",
+            "精力充沛，喜欢在桌面上跑动。",
+            "爱和伙伴玩耍，也期待下一餐。",
+            "常见有绿毛虫、波波和小拉达。特别有伊布和已安装的百变怪。",
+        ][selected.min(3)];
+        p.para(desc, rect(320, 301, 264, 48), 14, pal.muted.0);
+        p.frame(rect(320, 354, 264, 46), pal.line.0, pal.soft.0);
+        if !egg {
+            p.text(
+                "直接领养 · 还会收到 3 颗树果",
+                rect(326, 355, 252, 44),
+                13,
+                600,
+                pal.ink.0,
+                CENTER,
+            );
+            return;
+        }
+        for (i, (label, percent)) in [("常见", "60%"), ("御三家", "30%"), ("特别", "10%")]
+            .iter()
+            .enumerate()
+        {
+            let x = 320 + 88 * i as i32;
+            p.text(label, rect(x, 356, 88, 18), 12, 500, pal.muted.0, CENTER);
+            p.text(percent, rect(x, 373, 88, 24), 15, 700, pal.ink.0, CENTER);
+        }
+        return;
+    }
     p.text("物种", rect(320, 258, 100, 24), 15, 700, pal.ink.0, LEFT);
     p.para(
         "每只宠物都有自己的性格：同一物种的个体也会略有不同。确认后，它会出现在桌面上。",
@@ -1181,7 +1413,17 @@ pub(super) unsafe fn draw_item(item: &DRAWITEMSTRUCT) -> bool {
                         Page::Journal => JOURNAL,
                         Page::Dex => DEX,
                         Page::Settings => SETTINGS,
-                        Page::Adopt => 0,
+                        Page::Adopt => {
+                            PICK + SendMessageW(GetDlgItem(parent, ADOPT_LIST), CB_GETCURSEL, 0, 0)
+                                .max(0) as usize
+                        }
+                        Page::Nursery => match &view.body {
+                            Body::Nursery {
+                                selected,
+                                nest: Some(_),
+                            } => SLOT + selected,
+                            _ => 0,
+                        },
                     };
             let (outline, mut bg, mut fg) = match spec.kind {
                 Kind::Primary => (pal.frame.0, pal.accent.0, pal.accent_ink.0),
@@ -1283,6 +1525,7 @@ mod tests {
             Page::Dex,
             Page::Settings,
             Page::Adopt,
+            Page::Nursery,
         ] {
             for b in buttons(page, true) {
                 assert!(
@@ -1319,6 +1562,10 @@ pub(super) unsafe fn capture(w: HWND) -> Option<(i32, i32, Vec<u8>)> {
     });
     let mut child = GetWindow(w, GW_CHILD);
     while !child.is_null() {
+        if GetWindowLongW(child, GWL_STYLE) as u32 & WS_VISIBLE == 0 {
+            child = GetWindow(child, GW_HWNDNEXT);
+            continue;
+        }
         let mut cr = rect(0, 0, 0, 0);
         GetWindowRect(child, &mut cr);
         MapWindowPoints(null_mut(), w, &mut cr as *mut RECT as *mut POINT, 2);

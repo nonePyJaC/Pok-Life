@@ -90,13 +90,33 @@ pub(crate) struct Content {
 
 impl Default for Content {
     fn default() -> Self {
-        serde_json::from_str(include_str!("../data/content.json")).expect("valid built-in content")
+        let mut data = Self::core();
+        data.add_companions();
+        data
     }
 }
 
 impl Content {
+    fn core() -> Self {
+        serde_json::from_str(include_str!("../data/content.json")).expect("valid built-in content")
+    }
+
+    fn add_companions(&mut self) {
+        let entries: BTreeMap<String, Species> =
+            serde_json::from_str(include_str!("../data/companions.json"))
+                .expect("valid companion data");
+        for (id, species) in entries {
+            self.species.entry(id).or_insert(species);
+        }
+    }
     pub fn with_packs(root: &Path) -> (Self, Vec<String>) {
-        let mut content = Self::default();
+        let (mut content, warnings) = Self::load_packs(root);
+        content.add_companions();
+        (content, warnings)
+    }
+
+    fn load_packs(root: &Path) -> (Self, Vec<String>) {
+        let mut content = Self::core();
         let mut warnings = Vec::new();
         let paths = match fs::read_dir(root) {
             Ok(entries) => entries
