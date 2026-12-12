@@ -25,11 +25,21 @@ pub(crate) struct Item {
     pub meal: Option<u8>,
     pub travel: bool,
     #[serde(default)]
+    pub wildlife_bias: u8,
+    #[serde(default)]
+    pub duration_bonus: u8,
+    #[serde(default)]
     pub souvenir: bool,
     #[serde(default)]
     pub icon: String,
     #[serde(default)]
     pub note: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Recipe {
+    pub ingredients: BTreeMap<String, u32>,
+    pub hint: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,6 +67,7 @@ pub(crate) struct Content {
     pub species: BTreeMap<String, Species>,
     pub items: BTreeMap<String, Item>,
     pub rates: Rates,
+    pub recipes: BTreeMap<String, Recipe>,
     pub journal: BTreeMap<String, String>,
     pub furniture: BTreeMap<String, String>,
     /// Seconds east of UTC, set by the session. Tests keep UTC for stable text.

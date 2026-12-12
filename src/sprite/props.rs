@@ -4,7 +4,58 @@ pub(crate) enum Prop {
     Berry,
     Bowl,
     Dropping,
+    Bento,
+    Rice,
 }
+
+impl From<crate::game::Food> for Prop {
+    fn from(food: crate::game::Food) -> Self {
+        use crate::game::Food;
+        match food {
+            Food::Berry => Self::Berry,
+            Food::Kibble => Self::Bowl,
+            Food::Bento => Self::Bento,
+            Food::Rice => Self::Rice,
+        }
+    }
+}
+
+const BENTO: [&str; 16] = [
+    "................",
+    "................",
+    "................",
+    "...KKKKKKKKKK...",
+    "..KCCwCwKggRgK..",
+    "..KwCwwCKGRRGK..",
+    "..KwwCwwKggGgK..",
+    "..KCCwCwKGRggK..",
+    "..KKKKKKKKKKKK..",
+    "..KLLLLLLLLLLK..",
+    "..KrrrrrrrrrrK..",
+    "...KKKKKKKKKK...",
+    "................",
+    "................",
+    "................",
+    "................",
+];
+const RICE: [&str; 16] = [
+    "................",
+    ".......KK.......",
+    "......KwwK......",
+    ".....KwCCwK.....",
+    "....KwwwwwwK....",
+    "...KwwRRwwCwK...",
+    "..KwCwRRwwwwwK..",
+    "..KwwwwwwCwwwK..",
+    ".KwwwwwggggwwwK.",
+    ".KwwwCwggggwCwK.",
+    ".KwwwwwgGGgwwwK.",
+    "..KCCCCggggCCK..",
+    "...KKKKKKKKKK...",
+    "................",
+    "................",
+    "................",
+];
 
 const BERRY: [&str; 16] = [
     "................",
@@ -66,6 +117,8 @@ pub(crate) fn pixels(prop: Prop, bite: u8) -> Vec<u8> {
     let rows = match prop {
         Prop::Berry => &BERRY,
         Prop::Bowl => &BOWL,
+        Prop::Bento => &BENTO,
+        Prop::Rice => &RICE,
         Prop::Dropping => &DROPPING,
     };
     let mut out = Vec::with_capacity((SIZE * SIZE * 4) as usize);
@@ -74,6 +127,12 @@ pub(crate) fn pixels(prop: Prop, bite: u8) -> Vec<u8> {
             let (col, row) = ((x / 2) as usize, (y / 2) as usize);
             let mut mark = rows[row].as_bytes()[col];
             match prop {
+                Prop::Rice if bite > 0 && col >= 12 - bite as usize * 2 => mark = b'.',
+                Prop::Bento
+                    if row > 3 && row < 8 && col >= (13 - bite as usize * 4) && col < 13 =>
+                {
+                    mark = b'k'
+                }
                 Prop::Berry if bite > 0 && col >= 11 && row >= 5 => mark = b'.',
                 Prop::Berry if bite > 1 && col >= 7 && row >= 4 => mark = b'.',
                 Prop::Bowl if row < 8 && (bite == 2 || bite == 1 && (row < 6 || col > 9)) => {
@@ -86,6 +145,7 @@ pub(crate) fn pixels(prop: Prop, bite: u8) -> Vec<u8> {
                     out.extend_from_slice(&[0; 4]);
                     continue;
                 }
+                b'w' => 0xfff3ce,
                 b'K' => 0x473b42,
                 b's' => 0x725134,
                 b'g' => 0x446e45,

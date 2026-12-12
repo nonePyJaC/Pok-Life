@@ -2,8 +2,6 @@
   "meadow": {
     "name": "家附近的草地",
     "minutes": 30,
-    "requires": [],
-    "activity": "在草丛探索",
     "sunny": [
       {
         "note": "meadow_flower",
@@ -31,13 +29,15 @@
     "home": "meadow_home",
     "postcard": "postcard_sunny",
     "rainy_postcard": "postcard_rain",
-    "field_message": "我在草丛里趴了一小会儿，鼻尖上全是花粉。"
+    "field_message": "我在草丛里趴了一小会儿，鼻尖上全是花粉。",
+    "region": "常磐森林",
+    "growth": 0,
+    "bond": 0,
+    "journeys": 0
   },
   "creek": {
     "name": "林间浅溪",
     "minutes": 40,
-    "requires": [],
-    "activity": "在溪畔寻宝",
     "sunny": [
       {
         "note": "creek_pool",
@@ -52,15 +52,15 @@
     ],
     "home": "creek_home",
     "postcard": "postcard_creek",
-    "field_message": "水底亮了一下，我正等水纹散开再看一眼。"
+    "field_message": "水底亮了一下，我正等水纹散开再看一眼。",
+    "region": "常磐森林",
+    "growth": 0,
+    "bond": 0,
+    "journeys": 0
   },
   "woodland": {
     "name": "林间小路",
     "minutes": 45,
-    "requires": [
-      "meadow"
-    ],
-    "activity": "辨认林中脚印",
     "sunny": [
       {
         "note": "woodland_a",
@@ -80,15 +80,15 @@
     ],
     "home": "woodland_home",
     "postcard": "woodland_card",
-    "field_message": "爪印绕过了倒下的树，我打算再跟它走一段。"
+    "field_message": "爪印绕过了倒下的树，我打算再跟它走一段。",
+    "region": "常磐森林",
+    "growth": 0,
+    "bond": 0,
+    "journeys": 0
   },
   "lake": {
     "name": "宁静湖泊",
     "minutes": 50,
-    "requires": [
-      "creek"
-    ],
-    "activity": "守候湖面涟漪",
     "sunny": [
       {
         "note": "lake_a",
@@ -108,15 +108,15 @@
     ],
     "home": "lake_home",
     "postcard": "lake_card",
-    "field_message": "我正在栈桥上看水鸟。纸角湿了一小块。"
+    "field_message": "我正在栈桥上看水鸟。纸角湿了一小块。",
+    "region": "湖泊湿地",
+    "growth": 12,
+    "bond": 4,
+    "journeys": 0
   },
   "coast": {
     "name": "海边小镇",
     "minutes": 60,
-    "requires": [
-      "lake"
-    ],
-    "activity": "沿潮线拾贝",
     "sunny": [
       {
         "note": "coast_a",
@@ -135,15 +135,15 @@
     ],
     "home": "coast_home",
     "postcard": "coast_card",
-    "field_message": "海水刚刚退下去，沙上冒出好多小洞。"
+    "field_message": "海水刚刚退下去，沙上冒出好多小洞。",
+    "region": "海滨",
+    "growth": 24,
+    "bond": 7,
+    "journeys": 1
   },
   "cave": {
     "name": "古老山洞",
     "minutes": 65,
-    "requires": [
-      "woodland"
-    ],
-    "activity": "查探岩层晶光",
     "sunny": [
       {
         "note": "cave_a",
@@ -162,16 +162,15 @@
     ],
     "home": "cave_home",
     "postcard": "cave_card",
-    "field_message": "我在洞口写这张卡，里面有一块石头在发光。"
+    "field_message": "我在洞口写这张卡，里面有一块石头在发光。",
+    "region": "山地",
+    "growth": 32,
+    "bond": 9,
+    "journeys": 1
   },
   "forest": {
     "name": "神秘森林",
     "minutes": 75,
-    "requires": [
-      "woodland",
-      "lake"
-    ],
-    "activity": "寻找林间微光",
     "sunny": [
       {
         "note": "forest_a",
@@ -191,16 +190,15 @@
     ],
     "home": "forest_home",
     "postcard": "forest_card",
-    "field_message": "这里有小灯在树影里飞。我把脚步放轻了。"
+    "field_message": "这里有小灯在树影里飞。我把脚步放轻了。",
+    "region": "深林",
+    "growth": 38,
+    "bond": 12,
+    "journeys": 2
   },
   "ruins": {
     "name": "高山遗迹",
     "minutes": 95,
-    "requires": [
-      "cave",
-      "forest"
-    ],
-    "activity": "拓下石壁纹样",
     "sunny": [
       {
         "note": "ruins_a",
@@ -219,16 +217,15 @@
     ],
     "home": "ruins_home",
     "postcard": "ruins_card",
-    "field_message": "山风差点吹跑了这张卡！石门上的纹样很漂亮。"
+    "field_message": "山风差点吹跑了这张卡！石门上的纹样很漂亮。",
+    "region": "高山",
+    "growth": 60,
+    "bond": 16,
+    "journeys": 3
   },
   "market": {
     "name": "宝可梦集市",
     "minutes": 70,
-    "requires": [
-      "coast",
-      "woodland"
-    ],
-    "activity": "逛摊位交换礼物",
     "sunny": [
       {
         "note": "market_a",
@@ -248,6 +245,10 @@
     ],
     "home": "market_home",
     "postcard": "market_card",
-    "field_message": "这里的摊位好热闹，我想挑一样你会喜欢的东西。"
+    "field_message": "这里的摊位好热闹，我想挑一样你会喜欢的东西。",
+    "region": "海滨",
+    "growth": 42,
+    "bond": 11,
+    "journeys": 2
   }
 }

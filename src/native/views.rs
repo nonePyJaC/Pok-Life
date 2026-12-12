@@ -93,14 +93,21 @@ pub(super) fn buttons(page: Page, tabs: bool) -> Vec<Button> {
             b(ADOPT, "领养", grid4(3, 428, 34), Plain, Some(Plus)),
         ],
         Page::House => vec![
-            b(SLEEP, "用床睡觉", [16, 428, 107, 42], Tool, Some(Bed)),
-            b(TOY, "玩玩具", [130, 428, 100, 42], Tool, Some(Toy)),
-            b(KIBBLE, "使用食盆", [237, 428, 104, 42], Tool, Some(Bowl)),
-            b(DISPLAY, "展示柜", [348, 428, 119, 42], Tool, Some(Star)),
-            b(DECORATE, "布置挂饰", [474, 428, 110, 42], Tool, Some(House)),
+            b(SLEEP, "睡觉", [16, 428, 89, 42], Tool, Some(Bed)),
+            b(TOY, "玩耍", [112, 428, 86, 42], Tool, Some(Toy)),
+            b(KIBBLE, "食盆", [205, 428, 86, 42], Tool, Some(Bowl)),
+            b(KITCHEN, "备餐", [298, 428, 86, 42], Tool, Some(Pack)),
+            b(DISPLAY, "展示柜", [391, 428, 93, 42], Tool, None),
+            b(DECORATE, "布置挂饰", [491, 428, 93, 42], Tool, None),
         ],
         Page::Bag => vec![
-            b(FEED, "喂树果", [16, 428, 124, 42], Primary, Some(Berry)),
+            b(
+                KITCHEN,
+                "备餐与喂食",
+                [16, 428, 124, 42],
+                Primary,
+                Some(Bowl),
+            ),
             b(PACK, "准备行囊", [148, 428, 136, 42], Tool, Some(Pack)),
             b(DISPLAY, "摆放纪念品", [292, 428, 146, 42], Tool, Some(Star)),
             b(NEWER, "上一页", [446, 428, 64, 42], Plain, None),
@@ -185,9 +192,7 @@ pub(super) struct Head {
     pub kicker: String,
     pub title: String,
     pub line: String,
-    pub progress: Option<i32>,
     pub portrait: Option<Portrait>,
-    pub route: Option<(Route, bool)>,
     pub notice: String,
 }
 
@@ -509,28 +514,6 @@ unsafe fn header(p: &Paint, v: &View) {
     let pal = &t.palette;
     let h = &v.head;
     p.scenery(t, 0, 0);
-    if let Some((route, rainy)) = h.route {
-        if matches!(route, Route::Creek | Route::Coast | Route::Lake) {
-            p.poly(
-                &[(560, 104), (530, 110), (500, 120), (470, 120), (512, 108)],
-                0x8ac7cd,
-            );
-        }
-        if rainy {
-            for (x, y) in [
-                (305, 48),
-                (336, 30),
-                (371, 63),
-                (417, 22),
-                (508, 58),
-                (551, 36),
-                (450, 44),
-                (580, 70),
-            ] {
-                p.fill(rect(x, y, 1, 6), mix(t.sky[0].0, 0xffffff, 150));
-            }
-        }
-    }
     if let Some(pic) = &h.portrait {
         p.portrait(
             pic,
@@ -575,21 +558,6 @@ unsafe fn header(p: &Paint, v: &View) {
             pal.header_text.0,
             LEFT,
         );
-    }
-    if let Some(percent) = h.progress {
-        let x = 22;
-        p.fill(rect(x, 113, 240, 3), mix(pal.frame.0, t.sky[0].0, 60));
-        p.fill(rect(x, 113, 240 * percent / 100, 3), pal.gold.0);
-        for mark in [0, 80, 160, 240] {
-            p.fill(
-                rect(x + mark - 1, 111, 4, 7),
-                if mark <= 240 * percent / 100 {
-                    pal.gold.0
-                } else {
-                    pal.header_muted.0
-                },
-            );
-        }
     }
     p.fill(rect(0, HEADER_H, WIDTH, 2), pal.frame.0);
 }

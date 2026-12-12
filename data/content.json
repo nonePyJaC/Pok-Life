@@ -4,6 +4,10 @@
     "sprout": {"name":"露芽","source":"PokéLife original pixel art","sprite":"original_sprout","activity":40,"sociability":70,"appetite":45,"evolution":{"into":"bloom","experience":24,"bond":12}},
     "bloom": {"name":"晴花","source":"PokéLife original pixel art","sprite":"original_bloom","activity":60,"sociability":65,"appetite":50}
   },
+  "recipes": {
+    "bento":{"ingredients":{"kibble":1},"hint":"基础口粮在食盆里常备"},
+    "berry_rice":{"ingredients":{"berry":1,"seed":1},"hint":"树果可探索拾取，草地种子可从旅行带回"}
+  },
   "items": {
     "kibble": {"name":"基础口粮","meal":19,"travel":false,"icon":"bowl","note":"每天都有的基础口粮，可在食盆里随时取用。"},
     "berry": {"name":"树果","meal":32,"travel":true,"icon":"berry","note":"香甜的树果。可以直接投喂，也能装进行囊作旅途干粮。"},
@@ -14,6 +18,8 @@
     "fern_leaf": {"name":"蕨叶书签","meal":null,"travel":false,"souvenir":true,"icon":"leaf","note":"森林里带回的蕨叶，叶尖还打着卷。"},
     "rubbing": {"name":"石纹拓片","meal":null,"travel":false,"souvenir":true,"icon":"paper","note":"从山顶石柱上拓下来的纹样。"},
     "market_stamp": {"name":"树果木章","meal":null,"travel":false,"souvenir":true,"icon":"stamp","note":"集市水果摊的小木章，底面刻着一颗树果。"},
+    "bento": {"name":"朴素便当","meal":22,"travel":true,"icon":"bowl","note":"把常备口粮包成一餐，适合第一次去森林探险。"},
+    "berry_rice": {"name":"树果饭团","wildlife_bias":2,"duration_bonus":12,"meal":34,"travel":true,"icon":"berry","note":"松软耐放，果香容易引来林中伙伴。"},
     "seed": {"name":"草地种子","meal":null,"travel":false,"souvenir":true,"icon":"seed","note":"从草地小径带回的种子，带着阳光的味道。"},
     "river_glass": {"name":"溪水玻璃石","meal":null,"travel":false,"souvenir":true,"icon":"glass","note":"林间浅溪水底的淡青色玻璃石，对着光会闪。"},
     "pebble": {"name":"圆石纪念品","meal":null,"travel":false,"souvenir":true,"icon":"pebble","note":"一颗被雨水洗得圆润的小石头。"}
@@ -68,8 +74,8 @@
     "market_home":"{name} 从最后一排摊位间挤出来，带着集市的热闹踏上归途。",
     "market_card":"集市来信 · 木章\n摊主问我要盖在哪里，我给她看了我的小包。——{name}",
     "room_gift":"{name} 带回了{place}，可以挂在小屋里。",
-    "map_discovery":"{name} 带回了去往{place}的路标。下次准备行囊时可以选这条路。",
-    "trip_depart":"{name} 背起行囊，沿着小径去{place}了。",
+    "map_discovery":"{name} 长大了一点。以后出门，也有机会去{place}探险了。",
+    "trip_depart":"{name} 背起行囊出门了。",
     "meadow_flower":"{name} 拨开花丛，遇见了藏在叶片后面的露芽。",
     "meadow_rain":"阵雨打湿了草叶，{name} 在宽叶下和一只露芽挤在一起，等雨点变小。",
     "meadow_home":"{name} 把拾来的东西仔细包好，沿着草香往家走。",

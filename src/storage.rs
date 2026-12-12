@@ -239,6 +239,18 @@ fn decode(bytes: &[u8]) -> io::Result<World> {
             }
         }
     }
+    if ver < 5 {
+        if let Some(trip) = &mut world.trip {
+            trip.drawn = None;
+        }
+        for pet in &mut world.pets {
+            pet.journeys = world
+                .diary
+                .iter()
+                .filter(|e| e.pet == pet.id && e.kind == "trip")
+                .count() as u32;
+        }
+    }
     validate(&world)?;
     Ok(world)
 }
@@ -250,6 +262,9 @@ fn validate(w: &World) -> io::Result<()> {
     if w.schema_version != SAVE_VERSION
         || !time(w.cursor)
         || !time(w.next_trip)
+        || !time(w.ready_at)
+        || w.invited
+            .is_some_and(|id| !ids.contains(&id) || w.packed.is_none() || w.trip.is_some())
         || w.pets.len() > valid_pet_limit()
         || w.mess.len() > valid_mess_limit()
         || ids.len() != w.pets.len()

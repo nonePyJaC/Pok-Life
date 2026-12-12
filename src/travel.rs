@@ -1,8 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::LazyLock,
-};
+use std::{collections::BTreeMap, sync::LazyLock};
 
 /// Stable IDs are serialized in saves. Display text and route rules live in the route catalogue.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -20,7 +17,7 @@ pub(crate) enum Route {
     Market,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Encounter {
     pub note: String,
     pub reward: String,
@@ -31,8 +28,10 @@ pub(crate) struct Encounter {
 pub(crate) struct Destination {
     pub name: String,
     pub minutes: i64,
-    pub requires: Vec<Route>,
-    pub activity: String,
+    pub region: String,
+    growth: u32,
+    bond: u8,
+    journeys: u32,
     pub sunny: Vec<Encounter>,
     pub rain: Vec<Encounter>,
     pub home: String,
@@ -55,11 +54,9 @@ impl Route {
     pub fn name(self) -> &'static str {
         &self.data().name
     }
-    pub fn open(self, visited: &BTreeSet<Route>) -> bool {
-        self.data()
-            .requires
-            .iter()
-            .all(|prior| visited.contains(prior))
+    pub fn accessible(self, pet: &crate::game::Pet) -> bool {
+        let d = self.data();
+        pet.experience >= d.growth && pet.bond >= d.bond && pet.journeys >= d.journeys
     }
     pub fn encounter(self, seed: u64, rainy: bool) -> &'static Encounter {
         let d = self.data();

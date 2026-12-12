@@ -10,7 +10,7 @@ const MAX_PETS: usize = 8;
 const MAX_MESS: usize = 5;
 #[cfg(any(windows, test))]
 const MAX_NOTES: usize = 400;
-pub(crate) const SAVE_VERSION: u32 = 4;
+pub(crate) const SAVE_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub(crate) enum Activity {
@@ -96,11 +96,29 @@ pub(crate) struct Pet {
     #[serde(default)]
     pub last_greeting: Option<i64>,
     pub experience: u32,
+    #[serde(default)]
+    pub journeys: u32,
     pub response: String,
 }
 
 #[cfg(any(windows, test))]
 impl Pet {
+    fn fit_to_travel(&self) -> Result<(), String> {
+        if self.activity == Activity::Sleep {
+            return Err("它睡着了，等醒来再出发。".into());
+        }
+        if self.stats.energy < 57.0 {
+            return Err("体力不足，先休息一会儿。".into());
+        }
+        if self.stats.health < 65.0 {
+            return Err("身体不舒服，先在家休养。".into());
+        }
+        if self.stats.satiety < 42.0 {
+            return Err("肚子饿了，先喂它吃一餐。".into());
+        }
+        Ok(())
+    }
+
     pub fn curiosity(&self) -> u8 {
         let baseline = if self.species == "eevee" { 76 } else { 52 };
         clamp_stat(baseline + (mix(self.id) % 35) as i32 - 17)
@@ -127,7 +145,11 @@ pub(crate) struct Trip {
     #[serde(default = "default_supply")]
     pub supply: String,
     #[serde(default)]
+    pub invited_by_player: bool,
+    #[serde(default)]
     pub notes_written: u8,
+    #[serde(default)]
+    pub drawn: Option<crate::travel::Encounter>,
     pub party: Vec<u64>,
     pub departed: i64,
     pub returns: i64,
@@ -156,30 +178,26 @@ impl Trip {
         }
     }
 
-    fn note_key(&self, stage: u8) -> &'static str {
+    fn encounter(&self) -> &crate::travel::Encounter {
+        self.drawn
+            .as_ref()
+            .unwrap_or_else(|| self.destination.encounter(self.seed, self.rainy))
+    }
+
+    fn note_key(&self, stage: u8) -> &str {
         match stage {
             0 => "trip_depart",
-            1 => &self.destination.encounter(self.seed, self.rainy).note,
+            1 => &self.encounter().note,
             _ => &self.destination.data().home,
         }
     }
 
-    pub fn stage_name(&self, now: i64) -> &'static str {
-        match self.stage(now) {
-            0 => "沿小径出发",
-            1 => &self.destination.data().activity,
-            _ => "踏上归途",
+    pub fn public_note(&self) -> &'static str {
+        if self.observed {
+            &self.destination.data().field_message
+        } else {
+            "它背着行囊出门了。等一等它的消息吧。"
         }
-    }
-
-    pub fn latest_note(&self, now: i64, name: &str, content: &Content) -> String {
-        let stage = self.stage(now);
-        content.entry(
-            self.note_key(stage),
-            name,
-            self.destination.name(),
-            self.checkpoint(stage),
-        )
     }
 }
 
@@ -203,9 +221,9 @@ pub(crate) struct World {
     pub environmental_cleanliness: u8,
     pub packed: Option<String>,
     #[serde(default)]
-    pub planned_route: Route,
+    pub invited: Option<u64>,
     #[serde(default)]
-    pub choose_route_on_departure: bool,
+    pub ready_at: i64,
     #[serde(default)]
     pub visited: BTreeSet<Route>,
     #[serde(default)]
@@ -220,12 +238,30 @@ pub(crate) struct World {
     pub last_forage: Option<i64>,
 }
 
+#[cfg(any(windows, test))]
+#[derive(Debug, Copy, Clone)]
+pub(crate) enum Food {
+    Berry,
+    Kibble,
+    Bento,
+    Rice,
+}
+#[cfg(any(windows, test))]
+impl Food {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Berry => "berry",
+            Self::Kibble => "kibble",
+            Self::Bento => "bento",
+            Self::Rice => "berry_rice",
+        }
+    }
+}
 #[derive(Debug, Copy, Clone)]
 #[cfg(any(windows, test))]
 pub(crate) enum Care {
     Pet,
-    FeedBerry,
-    FeedKibble,
+    Feed(Food),
     Bath,
     Sleep,
     Toy,
@@ -242,8 +278,8 @@ impl World {
             mess: Vec::new(),
             environmental_cleanliness: 100,
             packed: None,
-            planned_route: Route::Meadow,
-            choose_route_on_departure: false,
+            invited: None,
+            ready_at: 0,
             visited: BTreeSet::new(),
             wall: [None; 2],
             trip: None,
@@ -298,6 +334,7 @@ impl World {
             bond: 0,
             emotion: 0.0,
             experience: 0,
+            journeys: 0,
             activity: Activity::Idle,
             until: self.cursor + 2,
             last_pet: 0,
@@ -334,17 +371,13 @@ impl World {
             return Err("睡着了，醒来再试。".into());
         }
         match action {
-            Care::FeedBerry | Care::FeedKibble => {
-                let key = if matches!(action, Care::FeedBerry) {
-                    "berry"
-                } else {
-                    "kibble"
-                };
+            Care::Feed(food) => {
+                let key = food.key();
                 if pet.stats.satiety >= 82.0 + f64::from(pet.appetite) / 12.0 {
                     return Err("已经吃饱了。".into());
                 }
                 if content.items.get(key).and_then(|item| item.meal).is_none()
-                    || (key != "kibble" && self.quantity(key) == 0)
+                    || (key != "kibble" && self.available(key) == 0)
                 {
                     return Err("没有这份食物。".into());
                 }
@@ -363,6 +396,7 @@ impl World {
         let index = self.pets.iter().position(|p| p.id == id).unwrap();
         let now = self.cursor;
         let pet = &mut self.pets[index];
+        let before: Vec<_> = Route::all().filter(|r| r.accessible(pet)).collect();
         let kind;
         match action {
             Care::Pet => {
@@ -383,12 +417,8 @@ impl World {
                 .into();
                 kind = "pet";
             }
-            Care::FeedBerry | Care::FeedKibble => {
-                let item = if matches!(action, Care::FeedBerry) {
-                    "berry"
-                } else {
-                    "kibble"
-                };
+            Care::Feed(food) => {
+                let item = food.key();
                 if item != "kibble" {
                     *self.inventory.entry(item.into()).or_default() -= 1;
                 }
@@ -429,6 +459,20 @@ impl World {
         pet.experience = pet.experience.saturating_add(3);
         self.record(content, id, kind, "家", false, None, now);
         self.evolve(id, content);
+        let unlocked: Vec<_> = Route::all()
+            .filter(|r| r.accessible(&self.pets[index]) && !before.contains(r))
+            .collect();
+        for route in unlocked {
+            self.record(
+                content,
+                id,
+                "map_discovery",
+                &route.data().region,
+                true,
+                None,
+                now,
+            );
+        }
         Ok(())
     }
 
@@ -548,66 +592,106 @@ impl World {
         Ok(())
     }
 
-    pub fn pack_for(&mut self, route: Option<Route>, content: &Content) -> Result<String, String> {
-        if self.packed.is_some() || self.trip.is_some() {
-            return Err("已经准备好行囊或正在旅行。".into());
-        }
-        if route.is_some_and(|r| !r.open(&self.visited)) {
-            return Err("还没有找到这条路。".into());
-        }
-        self.toggle_pack(content)?;
-        self.choose_route_on_departure = route.is_none();
-        if let Some(r) = route {
-            self.planned_route = r;
-        }
-        Ok(format!("行囊已备好 · {}。", self.itinerary()))
+    pub fn available(&self, key: &str) -> u32 {
+        self.quantity(key)
+            .saturating_sub(u32::from(self.display_case.as_deref() == Some(key)))
     }
 
-    pub fn itinerary(&self) -> &'static str {
-        if self.choose_route_on_departure {
-            "由宠物选择目的地"
-        } else {
-            self.planned_route.name()
+    pub fn cook(&mut self, dish: &str, content: &Content) -> Result<(), String> {
+        let recipe = content.recipes.get(dish).ok_or("找不到食谱。")?;
+        for (key, count) in &recipe.ingredients {
+            if key != "kibble" && self.available(key) < *count {
+                return Err(format!(
+                    "还缺 {} 份{}。{}",
+                    count - self.available(key),
+                    content.items[key].name,
+                    recipe.hint
+                ));
+            }
         }
+        if self.quantity(dish) >= 1_000_000 {
+            return Err("背包里的料理已满。".into());
+        }
+        for (key, count) in &recipe.ingredients {
+            if key != "kibble" {
+                *self.inventory.get_mut(key).expect("verified ingredients") -= count;
+            }
+        }
+        *self.inventory.entry(dish.into()).or_default() += 1;
+        Ok(())
     }
 
-    fn choose_route(&self, seed: u64, lead: u64) -> Route {
-        if !self.choose_route_on_departure && self.planned_route.open(&self.visited) {
-            return self.planned_route;
-        }
-        let curious = self
-            .pet(lead)
-            .is_ok_and(|p| mix(seed) % 100 < u64::from(p.curiosity()));
-        let open: Vec<_> = Route::all().filter(|r| r.open(&self.visited)).collect();
-        let unexplored: Vec<_> = open
-            .iter()
-            .copied()
-            .filter(|r| !self.visited.contains(r))
-            .collect();
-        let choices = if curious && !unexplored.is_empty() {
-            &unexplored
-        } else {
-            &open
-        };
-        choices[(seed % choices.len() as u64) as usize]
-    }
-
-    pub fn toggle_pack(&mut self, content: &Content) -> Result<String, String> {
+    pub fn pack_meal(&mut self, key: &str, content: &Content) -> Result<String, String> {
         if self.trip.is_some() {
-            return Err("旅行归来后才能整理下一份行囊。".into());
+            return Err("旅行归来后才能整理行囊。".into());
         }
-        if let Some(key) = self.packed.take() {
-            *self.inventory.entry(key).or_default() += 1;
-            return Ok("行囊已撤回，食物已放回背包。".into());
+        if !content.items.get(key).is_some_and(|i| i.travel) || self.available(key) == 0 {
+            return Err("没有这份旅行食物，可以先备餐。".into());
         }
-        let key = content
-            .items
-            .iter()
-            .find_map(|(key, item)| (item.travel && self.quantity(key) > 0).then_some(key))
-            .ok_or("背包里没有可装入行囊的食物。")?;
-        *self.inventory.entry(key.clone()).or_default() -= 1;
-        self.packed = Some(key.clone());
-        Ok("行囊已备好，宠物会在体力和心情合适时出发。".into())
+        if let Some(old) = self.packed.replace(key.into()) {
+            *self.inventory.entry(old).or_default() += 1;
+        }
+        *self.inventory.get_mut(key).unwrap() -= 1;
+        self.invited = None;
+        self.ready_at = self.cursor + 5 + (mix(self.serial ^ self.cursor as u64) % 24) as i64;
+        Ok(format!(
+            "已装入{}，等它自己出发，也可以送它出门。",
+            content.items[key].name
+        ))
+    }
+
+    pub fn unpack(&mut self) -> Result<String, String> {
+        let key = self.packed.take().ok_or("行囊是空的。")?;
+        *self.inventory.entry(key).or_default() += 1;
+        self.invited = None;
+        self.ready_at = 0;
+        Ok("已撤回行囊，食物已放回背包。".into())
+    }
+
+    pub fn invite(&mut self, id: u64) -> Result<String, String> {
+        if self.trip.is_some() {
+            return Err("已有伙伴在旅途中。".into());
+        }
+        if self.packed.is_none() {
+            return Err("先给它装一份旅行食物。".into());
+        }
+        if self.cursor < self.next_trip {
+            return Err("刚从旅途回来，还想休息一会儿。".into());
+        }
+        let pet = self.pet(id)?;
+        pet.fit_to_travel()?;
+        if self.invited == Some(id) {
+            return Ok("它正在整理行囊。".into());
+        }
+        let message = format!("{}正整理行囊，准备出发。", pet.name);
+        self.invited = Some(id);
+        self.ready_at = self.cursor + 2 + (mix(id ^ self.cursor as u64) % 5) as i64;
+        Ok(message)
+    }
+
+    fn choose_route(&self, seed: u64, party: &[u64], wildlife_bias: u8) -> Route {
+        let open: Vec<_> = Route::all()
+            .filter(|r| {
+                party
+                    .iter()
+                    .all(|id| self.pet(*id).is_ok_and(|p| r.accessible(p)))
+            })
+            .collect();
+        let weight = |r: Route| -> u64 {
+            if r.data().sunny.iter().any(|e| e.species.is_some()) {
+                1 + u64::from(wildlife_bias)
+            } else {
+                1
+            }
+        };
+        let mut draw = mix(seed) % open.iter().map(|r| weight(*r)).sum::<u64>();
+        for r in open {
+            if draw < weight(r) {
+                return r;
+            }
+            draw -= weight(r);
+        }
+        unreachable!("initial forest is always accessible")
     }
 
     /// Puts the next owned souvenir in the display case and lets the pet remember it.
@@ -746,38 +830,61 @@ impl World {
             critical = true;
         }
         self.environmental_cleanliness = (100 - self.mess.len() * 12) as u8;
-        if !offline && self.trip.is_none() && self.packed.is_some() && to >= self.next_trip {
-            let party = self
+        if !offline
+            && self.trip.is_none()
+            && self.packed.is_some()
+            && to >= self.next_trip.max(self.ready_at)
+        {
+            let party: Vec<u64> = self
                 .pets
                 .iter()
                 .filter(|p| {
                     Some(p.id) != busy
-                        && p.activity != Activity::Sleep
-                        && p.stats.energy >= 57.0
-                        && p.stats.health >= 65.0
-                        && p.stats.satiety >= 42.0
-                        && mix(to as u64 ^ p.id) % 100
-                            < (u64::from(p.active) + u64::from(p.curiosity())) / 2 + 8
+                        && p.fit_to_travel().is_ok()
+                        && match self.invited {
+                            Some(id) => p.id == id,
+                            None => {
+                                mix(to as u64 ^ p.id) % 100
+                                    < (u64::from(p.active) + u64::from(p.curiosity())) / 2 + 8
+                            }
+                        }
                 })
                 .take(2)
                 .map(|p| p.id)
-                .collect::<Vec<_>>();
+                .collect();
             if !party.is_empty() {
                 let id = self.id();
                 let seed = mix(id ^ to as u64);
-                let destination = self.choose_route(seed, party[0]);
+                let supply = self.packed.take().expect("trip requires food");
+                let food = content.items.get(&supply);
+                let bias = food.map_or(0, |i| i.wildlife_bias);
+                let destination = self.choose_route(seed, &party, bias);
+                let duration = (travel_secs * destination.data().minutes / 30
+                    * (75
+                        + (mix(seed ^ 73) % 51) as i64
+                        + food.map_or(0, |i| i64::from(i.duration_bonus)))
+                    / 100)
+                    .max(3);
+                let invited_by_player = self.invited.take().is_some();
+                let rainy = weather && rain_event(seed);
+                let seed = if bias > 0 && destination.encounter(seed, rainy).species.is_none() {
+                    mix(seed ^ 319)
+                } else {
+                    seed
+                };
+                self.ready_at = 0;
                 self.trip = Some(Trip {
                     id,
                     destination,
-                    supply: self.packed.take().expect("trip requires a packed supply"),
+                    supply,
+                    invited_by_player,
                     notes_written: 0,
+                    drawn: Some(destination.encounter(seed, rainy).clone()),
                     party,
                     departed: to,
-                    returns: to
-                        + (travel_secs * destination.data().minutes / Route::Meadow.data().minutes)
-                            .max(1),
+                    returns: to + duration,
                     seed,
-                    rainy: weather && rain_event(seed),
+                    rainy,
                     observed: false,
                 });
                 self.settle_trip(to, content);
@@ -797,24 +904,10 @@ impl World {
         }
         let mut trip = self.trip.take().unwrap();
         for stage in trip.notes_written..due {
-            if let Some(species) = trip
-                .destination
-                .encounter(trip.seed, trip.rainy)
-                .species
-                .as_ref()
-                .filter(|_| stage == 1)
-            {
-                self.dex.entry(species.clone()).or_insert(Dex {
-                    first_seen: trip.checkpoint(stage),
-                    place: trip.destination.name().into(),
-                    ..Dex::default()
-                });
-            }
             for &id in &trip.party {
                 let card = (stage == 1).then(|| {
                     format!(
-                        "{} · 途中来信\\n{}——{}",
-                        trip.destination.name(),
+                        "途中来信\n{}——{}",
                         trip.destination.data().field_message,
                         self.pet(id).expect("validated travel party").name
                     )
@@ -823,7 +916,7 @@ impl World {
                     content,
                     id,
                     trip.note_key(stage),
-                    trip.destination.name(),
+                    "旅途中",
                     true,
                     card,
                     trip.checkpoint(stage),
@@ -836,22 +929,20 @@ impl World {
             self.trip = Some(trip);
             return true;
         }
-        let reward = trip
-            .destination
-            .encounter(trip.seed, trip.rainy)
-            .reward
-            .as_str();
+        let reward = trip.encounter().reward.as_str();
+        if let Some(species) = &trip.encounter().species {
+            self.dex.entry(species.clone()).or_insert(Dex {
+                first_seen: trip.checkpoint(1),
+                place: trip.destination.name().into(),
+                ..Dex::default()
+            });
+        }
+        let reward_name = content
+            .items
+            .get(reward)
+            .map_or(reward, |item| item.name.as_str());
         let first_visit = !self.visited.contains(&trip.destination);
-        let newly_opened: Vec<_> = if !first_visit {
-            Vec::new()
-        } else {
-            let locked: Vec<_> = Route::all().filter(|r| !r.open(&self.visited)).collect();
-            self.visited.insert(trip.destination);
-            locked
-                .into_iter()
-                .filter(|r| r.open(&self.visited))
-                .collect()
-        };
+        self.visited.insert(trip.destination);
         *self.inventory.entry(reward.into()).or_default() += 1;
         *self.inventory.entry("berry".into()).or_default() += 1;
         for id in &trip.party {
@@ -862,10 +953,25 @@ impl World {
             } else {
                 &d.postcard
             };
-            let mut text = content.entry(key, &pet.name, trip.destination.name(), trip.returns);
+            let postcard = content.entry(key, &pet.name, trip.destination.name(), trip.returns);
+            let (_, body) = postcard.split_once('\n').unwrap_or(("", postcard.as_str()));
+            let minutes = ((trip.returns - trip.departed + 59) / 60).max(1);
+            let keepsakes = if reward == "berry" {
+                "树果 ×2".into()
+            } else {
+                format!("{reward_name} ×1，树果 ×1")
+            };
+            let mut text = format!(
+                "{} · {} · {}分钟\n{}",
+                d.region,
+                trip.destination.name(),
+                minutes,
+                body
+            );
             if trip.party.len() > 1 {
                 text.push_str(" 今天有朋友同行。");
             }
+            text.push_str(&format!("\n带回：{keepsakes}。"));
             self.record(
                 content,
                 *id,
@@ -877,12 +983,13 @@ impl World {
             );
             let pet = self.pets.iter_mut().find(|p| p.id == *id).unwrap();
             pet.stats.energy = (pet.stats.energy - 12.0).max(5.0);
+            let before: Vec<_> = Route::all().filter(|r| r.accessible(pet)).collect();
             pet.experience = pet.experience.saturating_add(12);
-            pet.response = format!(
-                "从{}带回了{}。",
-                trip.destination.name(),
-                content.items[reward].name
-            );
+            pet.journeys = pet.journeys.saturating_add(1);
+            let newly_opened: Vec<_> = Route::all()
+                .filter(|r| r.accessible(pet) && !before.contains(r))
+                .collect();
+            pet.response = format!("从{}带回了{}。", trip.destination.name(), reward_name);
             self.evolve(*id, content);
             if let Some(gift) = WallGift::ALL
                 .into_iter()
@@ -903,7 +1010,7 @@ impl World {
                     content,
                     *id,
                     "map_discovery",
-                    route.name(),
+                    &route.data().region,
                     true,
                     None,
                     trip.returns,
