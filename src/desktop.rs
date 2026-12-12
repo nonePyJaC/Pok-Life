@@ -130,6 +130,31 @@ impl Layer {
         Ok(layer)
     }
 
+    pub fn set_topmost(&self, enabled: bool) -> io::Result<()> {
+        unsafe {
+            let current = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+            if current != enabled {
+                let z = if enabled {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                };
+                checked(
+                    SetWindowPos(
+                        self.hwnd,
+                        z,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                    ) != 0,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn show(&self, visible: bool) -> io::Result<()> {
         unsafe {
             checked(

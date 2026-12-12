@@ -52,7 +52,7 @@ impl Canvas {
     }
 }
 
-pub(crate) fn render(base: &Frame, tick: u8) -> Frame {
+pub(crate) fn render(base: &Frame, tick: u8, herbal: bool) -> Frame {
     let (width, height) = (base.width + 2 * PAD, base.height + 2 * PAD);
     let mut canvas = Canvas {
         width,
@@ -126,7 +126,15 @@ pub(crate) fn render(base: &Frame, tick: u8) -> Frame {
         let age = phase - start;
         if (0..10).contains(&age) {
             let x = cx + side * (half - 2 + age / 4);
-            canvas.bubble(x, rim - 2 - age, age);
+            if herbal && start % 8 == 0 {
+                // Two pixel leaves float up alongside the foam.
+                let y = rim - 2 - age;
+                canvas.span(y, x - 1, x + 1, 0x528254);
+                canvas.span(y - 1, x, x + 2, 0x99d56d);
+                canvas.span(y - 2, x + 2, x + 2, 0xe5f493);
+            } else {
+                canvas.bubble(x, rim - 2 - age, age);
+            }
         }
     }
     if (18..23).contains(&tick) {

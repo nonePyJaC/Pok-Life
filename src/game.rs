@@ -10,13 +10,22 @@ const MAX_PETS: usize = 8;
 const MAX_MESS: usize = 5;
 #[cfg(any(windows, test))]
 const MAX_NOTES: usize = 400;
-pub(crate) const SAVE_VERSION: u32 = 6;
+pub(crate) const SAVE_VERSION: u32 = 7;
+mod life;
+pub(crate) use life::Memory;
+#[cfg(any(windows, test))]
+pub(crate) use life::Together;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub(crate) enum Activity {
     #[default]
     Idle,
     Walk,
+    Groom,
+    Drink,
+    Play,
+    Rest,
+    Home,
     Sleep,
     Wake,
 }
@@ -27,6 +36,9 @@ impl Activity {
         match self {
             Self::Idle => Pose::Idle,
             Self::Walk => Pose::Walk,
+            Self::Groom | Self::Drink => Pose::Eat,
+            Self::Play => Pose::Hop,
+            Self::Rest | Self::Home => Pose::Idle,
             Self::Sleep => Pose::Sleep,
             Self::Wake => Pose::Wake,
         }
@@ -35,6 +47,11 @@ impl Activity {
         match self {
             Self::Idle => "待机",
             Self::Walk => "散步",
+            Self::Groom => "梳理毛发",
+            Self::Drink => "喝水",
+            Self::Play => "玩耍",
+            Self::Rest => "坐下休息",
+            Self::Home => "回小屋休息",
             Self::Sleep => "睡觉",
             Self::Wake => "醒来",
         }
@@ -98,12 +115,20 @@ pub(crate) struct Pet {
     pub experience: u32,
     #[serde(default)]
     pub journeys: u32,
+    #[serde(default)]
+    pub memory: Memory,
     pub response: String,
 }
 
 #[cfg(any(windows, test))]
 impl Pet {
     fn fit_to_travel(&self) -> Result<(), String> {
+        if matches!(
+            self.activity,
+            Activity::Play | Activity::Rest | Activity::Groom | Activity::Drink | Activity::Home
+        ) {
+            return Err("正在忙，等这次活动结束再出门吧。".into());
+        }
         if self.activity == Activity::Sleep {
             return Err("它睡着了，等醒来再出发。".into());
         }
@@ -248,6 +273,12 @@ pub(crate) struct World {
     pub visited: BTreeSet<Route>,
     #[serde(default)]
     pub wall: [Option<WallGift>; 2],
+    #[serde(default)]
+    pub furniture_flipped: bool,
+    #[serde(default)]
+    pub plant_day: Option<i64>,
+    #[serde(default)]
+    pub quarrels: BTreeSet<String>,
     pub trip: Option<Trip>,
     pub next_trip: i64,
     pub diary: Vec<Entry>,
@@ -283,8 +314,13 @@ pub(crate) enum Care {
     Pet,
     Feed(Food),
     Bath,
+    HerbalBath,
     Sleep,
     Toy,
+    Bell,
+    Drink,
+    Plant,
+    Home,
 }
 
 impl World {
@@ -305,6 +341,9 @@ impl World {
             ready_at: 0,
             visited: BTreeSet::new(),
             wall: [None; 2],
+            furniture_flipped: false,
+            plant_day: None,
+            quarrels: BTreeSet::new(),
             trip: None,
             next_trip: now,
             diary: Vec::new(),
@@ -362,6 +401,7 @@ impl World {
             until: self.cursor + 2,
             last_pet: 0,
             last_greeting: None,
+            memory: Memory::default(),
             response: if species == "ditto" {
                 format!("{name} 已加入你的桌面。")
             } else {
@@ -396,7 +436,20 @@ impl World {
         match action {
             Care::Feed(food) => {
                 let key = food.key();
-                if pet.stats.satiety >= 82.0 + f64::from(pet.appetite) / 12.0 {
+                let favorite = key == pet.favorite_food();
+                if pet.stats.health < 40.0 && pet.stats.satiety > 45.0 && key != "kibble" {
+                    return Err("不太舒服，想先吃些清淡的基础口粮。".into());
+                }
+                if !favorite && pet.emotion < -35.0 && pet.stats.satiety > 60.0 {
+                    return Err(format!(
+                        "心情不太好，想吃{}。",
+                        content.items[pet.favorite_food()].name
+                    ));
+                }
+                if pet.stats.satiety
+                    >= (82.0 + f64::from(pet.appetite) / 12.0 + if favorite { 3.0 } else { 0.0 })
+                        .min(93.0)
+                {
                     return Err("已经吃饱了。".into());
                 }
                 if content.items.get(key).and_then(|item| item.meal).is_none()
@@ -405,10 +458,26 @@ impl World {
                     return Err("没有这份食物。".into());
                 }
             }
-            Care::Bath if pet.stats.cleanliness >= 91.0 && pet.social < 65 => {
+            Care::Bath | Care::HerbalBath if pet.stats.cleanliness >= 91.0 && pet.social < 65 => {
                 return Err("身上还干净，暂时不想洗澡。".into())
             }
-            Care::Toy if pet.stats.energy < 15.0 => return Err("太累了，想先休息。".into()),
+            Care::Pet if pet.emotion < -40. && pet.memory.trust < 10 => {
+                return Err("有点不高兴，想先安静一会儿。".into())
+            }
+            Care::Drink
+                if self.cursor.saturating_sub(pet.memory.last_drink) < 60
+                    && pet.memory.last_drink > 0 =>
+            {
+                return Err("刚喝过水，先歇一会儿。".into())
+            }
+            Care::Plant
+                if self.plant_day == Some(crate::clock::day(self.cursor, content.utc_offset)) =>
+            {
+                return Err("今天已经浇过水了，明天再来看它吧。".into())
+            }
+            Care::Toy | Care::Bell if pet.stats.energy < 15.0 => {
+                return Err("太累了，想先休息。".into())
+            }
             _ => {}
         }
         Ok(())
@@ -421,6 +490,7 @@ impl World {
         let pet = &mut self.pets[index];
         let before: Vec<_> = Route::all().filter(|r| r.accessible(pet)).collect();
         let kind;
+        let mut place = "家";
         match action {
             Care::Pet => {
                 if now - pet.last_pet < 2 {
@@ -429,7 +499,9 @@ impl World {
                 let gain = if now - pet.last_pet < 22 { 1 } else { 4 };
                 pet.last_pet = now;
                 pet.bond = pet.bond.saturating_add(gain).min(100);
-                pet.emotion = (pet.emotion + f64::from(gain) * 3.0).min(100.0);
+                pet.emotion = (pet.emotion
+                    + f64::from(gain) * (2. + f64::from(pet.sensitivity()) / 50.))
+                    .min(100.0);
                 pet.stats.mood = (pet.stats.mood + f64::from(gain)).min(100.0);
                 pet.stats.social = (pet.stats.social - f64::from(gain) * 3.0).max(0.0);
                 pet.response = if pet.social < 42 {
@@ -450,14 +522,30 @@ impl World {
                 pet.stats.bowel = (pet.stats.bowel
                     + f64::from(content.items[item].meal.unwrap()) * 0.7)
                     .min(100.0);
-                pet.response = format!("吃完了一份{}。", content.items[item].name);
-                kind = "feed";
+                let favorite = pet.favorite_food() == item;
+                let times = pet.memory.meals.entry(item.into()).or_default();
+                *times = times.saturating_add(1);
+                place = &content.items[item].name;
+                if favorite {
+                    pet.stats.mood = (pet.stats.mood + 5.).min(100.);
+                    pet.emotion = (pet.emotion + 9.).min(100.);
+                    pet.response = format!("最喜欢的{place}！吃得一点也没剩。");
+                    kind = "favorite_meal";
+                } else {
+                    pet.response = format!("吃完了一份{place}。");
+                    kind = "feed";
+                }
             }
-            Care::Bath => {
-                pet.stats.cleanliness = (pet.stats.cleanliness + 37.0).min(100.0);
+            Care::Bath | Care::HerbalBath => {
+                let herbal = matches!(action, Care::HerbalBath);
+                pet.stats.cleanliness =
+                    (pet.stats.cleanliness + if herbal { 28. } else { 37. }).min(100.0);
                 pet.emotion =
                     (pet.emotion + if pet.social >= 50 { 8.0 } else { -3.0 }).clamp(-100.0, 100.0);
-                pet.response = if pet.social >= 50 {
+                pet.response = if herbal {
+                    pet.stats.mood = (pet.stats.mood + 8.).min(100.);
+                    "草木的清香让它放松了下来。"
+                } else if pet.social >= 50 {
                     "洗好啦，抖了抖水珠。"
                 } else {
                     "洗好啦，想自己待一会儿。"
@@ -466,21 +554,59 @@ impl World {
                 kind = "bath";
             }
             Care::Sleep => {
+                pet.memory.in_bed = true;
                 pet.activity = Activity::Sleep;
                 pet.until = now + 30;
                 pet.response = "在床上睡下了。".into();
                 return Ok(());
             }
-            Care::Toy => {
-                pet.stats.energy = (pet.stats.energy - 8.0).max(0.0);
-                pet.stats.mood = (pet.stats.mood + 12.0).min(100.0);
+            Care::Toy | Care::Bell => {
+                let bell = matches!(action, Care::Bell);
+                let favorite = bell == pet.likes_bell();
+                pet.stats.energy = (pet.stats.energy - if bell { 4. } else { 8. }).max(0.0);
+                let joy = if bell { 8. } else { 12. };
+                pet.stats.mood = (pet.stats.mood + joy + if favorite { 3. } else { 0. }).min(100.0);
                 pet.stats.social = (pet.stats.social - 10.0).max(0.0);
-                pet.response = "玩了一会儿玩具。".into();
-                kind = "pet";
+                pet.memory.partner = None;
+                pet.activity = Activity::Play;
+                pet.until = now + 6;
+                if bell {
+                    pet.memory.bell_plays = pet.memory.bell_plays.saturating_add(1);
+                    pet.response = "轻轻拨了一下铃铛，又凑过去听了听。".into();
+                    kind = "bell";
+                } else {
+                    pet.memory.toy_plays = pet.memory.toy_plays.saturating_add(1);
+                    pet.response = "追着玩具球转了好几圈。".into();
+                    kind = "toy";
+                }
+            }
+            Care::Drink => {
+                pet.drink(now);
+                kind = "drink";
+            }
+            Care::Plant => {
+                self.plant_day = Some(crate::clock::day(now, content.utc_offset));
+                pet.stats.mood = (pet.stats.mood + 6.).min(100.);
+                pet.response = "一起给窗边的盆栽浇了水，叶子又挺起来了。".into();
+                kind = "plant";
+            }
+            Care::Home => {
+                if pet.activity == Activity::Home {
+                    pet.activity = Activity::Idle;
+                    pet.until = now + 2;
+                    pet.response = "回到桌面，准备出发探索。".into();
+                } else {
+                    pet.go_home(now);
+                }
+                return Ok(());
             }
         }
         pet.experience = pet.experience.saturating_add(3);
-        self.record(content, id, kind, "家", false, None, now);
+        if pet.memory.last_care == 0 || now.saturating_sub(pet.memory.last_care) >= 60 {
+            pet.memory.trust = pet.memory.trust.saturating_add(1).min(100);
+            pet.memory.last_care = now;
+        }
+        self.record(content, id, kind, place, false, None, now);
         self.evolve(id, content);
         let unlocked: Vec<_> = Route::all()
             .filter(|r| r.accessible(&self.pets[index]) && !before.contains(r))
@@ -506,7 +632,7 @@ impl World {
             .get(&pet.species)
             .and_then(|s| s.evolution.as_ref())
         {
-            if pet.experience >= rule.experience && pet.bond >= rule.bond {
+            if rule.check(pet, self.cursor, content.utc_offset).is_ok() {
                 self.change_form(id, &rule.into, content);
             }
         }
@@ -542,12 +668,7 @@ impl World {
             if pet.species != "eevee" {
                 return Err("这块进化石需要交给伊布。".into());
             }
-            if pet.experience < rule.experience || pet.bond < rule.bond {
-                return Err(format!(
-                    "成长 {}/{}，亲密 {}/{}，再陪伴一段时间吧。",
-                    pet.experience, rule.experience, pet.bond, rule.bond
-                ));
-            }
+            rule.check(pet, self.cursor, content.utc_offset)?;
             let target = content
                 .species
                 .get(&rule.into)
@@ -610,6 +731,26 @@ impl World {
             return Err("现在不方便打招呼。".into());
         }
         let key = format!("{}:{}", a.min(b), a.max(b));
+        if self.quarrels.contains(&key) {
+            return self.together(a, b, Together::MakeUp, content).map(|_| ());
+        }
+        if self.relationships.get(&key).copied().unwrap_or(0) > 0 {
+            let (first, second) = (self.pet(a)?, self.pet(b)?);
+            let roll = mix(a ^ b.rotate_left(23) ^ self.cursor as u64) % 100;
+            let social = (u64::from(first.social) + u64::from(second.social)) / 2;
+            let action = if first.stats.energy.min(second.stats.energy) < 46. {
+                Some(Together::Rest)
+            } else if first.stats.mood.min(second.stats.mood) < 30. && roll < 18 {
+                Some(Together::Quarrel)
+            } else if first.stats.health.min(second.stats.health) >= 40. && roll < social {
+                Some(Together::Play)
+            } else {
+                None
+            };
+            if let Some(action) = action {
+                return self.together(a, b, action, content).map(|_| ());
+            }
+        }
         let affinity = self.relationships.entry(key).or_default();
         let first = *affinity == 0;
         *affinity = affinity.saturating_add(if first { 1 } else { 2 }).min(100);
@@ -837,10 +978,14 @@ impl World {
             })
             .collect();
         let weight = |r: Route| -> u64 {
+            let familiar = party
+                .iter()
+                .any(|id| self.pet(*id).is_ok_and(|p| p.favorite_place() == Some(r)));
+            let base = if familiar { 2 } else { 1 };
             if r.data().sunny.iter().any(|e| e.species.is_some()) {
-                1 + u64::from(wildlife_bias)
+                base + u64::from(wildlife_bias)
             } else {
-                1
+                base
             }
         };
         let mut draw = mix(seed) % open.iter().map(|r| weight(*r)).sum::<u64>();
@@ -922,17 +1067,27 @@ impl World {
         let mut critical = self.settle_trip(to, content);
         let rates = &content.rates;
         let mut deposits = 0;
+        let mut events = Vec::new();
         for pet in &mut self.pets {
             // Travel time counts as light activity and regular needs continue.
+            let nap_threshold = 53. + f64::from(pet.laziness()) / 10.;
             let hours = elapsed as f64 / 3600.0;
             let stats = &mut pet.stats;
             stats.satiety = (stats.satiety - rates.satiety * hours).clamp(8.0, 100.0);
+            if pet.activity == Activity::Home {
+                let rest = (pet.until.min(to) - was).clamp(0, 45) as f64;
+                stats.energy = (stats.energy + rest / 15.).min(100.);
+                if pet.until <= to {
+                    pet.response = "从小屋回到桌面，伸了个懒腰。".into();
+                }
+            }
             let awake_rate = if pet.activity == Activity::Walk {
                 rates.walk_energy
             } else {
                 rates.idle_energy
             };
-            let hours_to_recover = ((84.0 - stats.energy) / rates.sleep).max(0.0);
+            let recovery = rates.sleep * if pet.memory.in_bed { 1.25 } else { 1.0 };
+            let hours_to_recover = ((84.0 - stats.energy) / recovery).max(0.0);
             let recovered_during_sleep =
                 pet.activity == Activity::Sleep && hours >= hours_to_recover;
             let sleep_hours = if pet.activity == Activity::Sleep && offline {
@@ -942,7 +1097,7 @@ impl World {
             } else {
                 0.0
             };
-            stats.energy = (stats.energy + rates.sleep * sleep_hours
+            stats.energy = (stats.energy + recovery * sleep_hours
                 - awake_rate * (hours - sleep_hours))
                 .clamp(5.0, 100.0);
             stats.cleanliness = (stats.cleanliness - rates.cleanliness * hours).clamp(8.0, 100.0);
@@ -970,17 +1125,26 @@ impl World {
             }
             if pet.activity == Activity::Sleep {
                 if recovered_during_sleep || (stats.energy > 20.0 && stats.satiety < 13.0) {
+                    pet.memory.in_bed = false;
                     pet.activity = Activity::Wake;
                     pet.response = "伸了个懒腰，醒来了。".into();
                     pet.until = to + 1;
                 } else {
                     pet.until = to + 15;
                 }
-            } else if stats.energy <= 31.0 || (stats.energy < 58.0 && stats.satiety > 40.0) {
+            } else if stats.energy <= 31.0 || (stats.energy < nap_threshold && stats.satiety > 40.0)
+            {
                 pet.activity = Activity::Sleep;
                 pet.until = to + 30;
                 pet.response = "觉得困了，睡一会儿。".into();
             } else {
+                if !offline && self.packed.is_none() {
+                    if let Some(kind) = pet.daily_activity(to) {
+                        events.push((pet.id, kind));
+                        continue;
+                    }
+                }
+                let stats = &pet.stats;
                 let roll = (mix(pet.id ^ to as u64) % 100) as f64;
                 let walk_score = (f64::from(pet.active) + pet.emotion * 0.25 + stats.social * 0.12)
                     .clamp(12.0, 92.0);
@@ -999,6 +1163,35 @@ impl World {
                     pet.response = "饿了，正在留意哪里有食物。".into();
                 }
             }
+        }
+        // A time window can open even if there has been no new interaction.
+        if crate::clock::civil(was, content.utc_offset).3
+            != crate::clock::civil(to, content.utc_offset).3
+            || offline
+        {
+            let timed: Vec<_> = self
+                .pets
+                .iter()
+                .filter(|p| {
+                    !self.away(p.id)
+                        && content
+                            .species
+                            .get(&p.species)
+                            .and_then(|s| s.evolution.as_ref())
+                            .is_some_and(|r| {
+                                r.hours.is_some() && r.check(p, to, content.utc_offset).is_ok()
+                            })
+                })
+                .map(|p| p.id)
+                .collect();
+            for id in timed {
+                self.evolve(id, content);
+                critical = true;
+            }
+        }
+        for (id, kind) in events {
+            self.record(content, id, kind, "小屋", false, None, to);
+            critical = true;
         }
         for _ in 0..deposits.min(MAX_MESS - self.mess.len()) {
             let id = self.id();
@@ -1021,7 +1214,10 @@ impl World {
                             Some(id) => p.id == id,
                             None => {
                                 mix(to as u64 ^ p.id) % 100
-                                    < (u64::from(p.active) + u64::from(p.curiosity())) / 2 + 8
+                                    < ((f64::from(p.active) + f64::from(p.curiosity())) / 2.
+                                        + f64::from(p.independence()) * 0.16
+                                        + p.emotion * 0.12)
+                                        .clamp(5., 95.) as u64
                             }
                         }
                 })
@@ -1185,6 +1381,9 @@ impl World {
             let before: Vec<_> = Route::all().filter(|r| r.accessible(pet)).collect();
             pet.experience = pet.experience.saturating_add(12);
             pet.journeys = pet.journeys.saturating_add(1);
+            let visits = pet.memory.visits.entry(trip.destination).or_default();
+            *visits = visits.saturating_add(1);
+            pet.memory.encounters.insert(trip.encounter().note.clone());
             let newly_opened: Vec<_> = Route::all()
                 .filter(|r| r.accessible(pet) && !before.contains(r))
                 .collect();
@@ -1242,7 +1441,7 @@ impl World {
                 !e.important
                     && e.pet == id
                     && e.kind == kind
-                    && (kind != "greeting" || e.place == place)
+                    && (kind == "memory" || e.place == place)
                     && crate::clock::day(at, content.utc_offset)
                         == crate::clock::day(e.at, content.utc_offset)
             }) {

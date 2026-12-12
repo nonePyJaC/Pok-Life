@@ -263,6 +263,8 @@ impl App {
         let hover = self.shortcuts.as_mut().unwrap();
         if !hover.update(now, animal.body, work_area(animal.foot), point, on_pet)? {
             self.shortcuts = None;
+        } else if let Some(menu) = &hover.menu {
+            menu.layer.set_topmost(self.session.settings.topmost)?;
         }
         Ok(())
     }

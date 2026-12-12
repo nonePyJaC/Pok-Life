@@ -83,6 +83,7 @@ pub(super) fn buttons(page: Page, tabs: bool) -> Vec<Button> {
     };
     list.extend(match page {
         Page::Status => vec![
+            b(PROFILE, "个性档案", [320, 248, 104, 28], Plain, None),
             b(FEED, "喂树果", grid4(0, 372, 46), Primary, Some(Berry)),
             b(KIBBLE, "喂口粮", grid4(1, 372, 46), Tool, Some(Bowl)),
             b(BATH, "洗澡", grid4(2, 372, 46), Tool, Some(Bath)),
@@ -93,12 +94,18 @@ pub(super) fn buttons(page: Page, tabs: bool) -> Vec<Button> {
             b(ADOPT, "领养", grid4(3, 428, 34), Plain, Some(Plus)),
         ],
         Page::House => vec![
-            b(SLEEP, "睡觉", [16, 428, 89, 42], Tool, Some(Bed)),
-            b(TOY, "玩耍", [112, 428, 86, 42], Tool, Some(Toy)),
-            b(KIBBLE, "食盆", [205, 428, 86, 42], Tool, Some(Bowl)),
-            b(KITCHEN, "备餐", [298, 428, 86, 42], Tool, Some(Pack)),
-            b(DISPLAY, "展示柜", [391, 428, 93, 42], Tool, None),
-            b(DECORATE, "布置挂饰", [491, 428, 93, 42], Tool, None),
+            b(
+                FACILITIES,
+                "日常照顾",
+                [16, 428, 105, 42],
+                Primary,
+                Some(Bowl),
+            ),
+            b(PARTNERS, "邀请伙伴", [127, 428, 103, 42], Tool, Some(Heart)),
+            b(KITCHEN, "备餐", [236, 428, 72, 42], Tool, None),
+            b(DISPLAY, "展示柜", [314, 428, 82, 42], Tool, None),
+            b(FURNISH, "布置", [402, 428, 76, 42], Tool, None),
+            b(NEXT, "切换宠物", [484, 428, 100, 42], Plain, Some(Swap)),
         ],
         Page::Bag => vec![
             b(KITCHEN, "备餐喂食", [16, 428, 104, 42], Primary, Some(Bowl)),
@@ -129,7 +136,11 @@ pub(super) fn buttons(page: Page, tabs: bool) -> Vec<Button> {
                 (FULLSCREEN, "全屏免打扰"),
                 (SILENT, "静音"),
                 (WEATHER, "虚拟天气"),
+                (TOPMOST, "桌宠置顶"),
+                (APPROACH, "靠近鼠标"),
+                (BUBBLES, "表情气泡"),
                 (PAUSE, "暂停动画"),
+                (SOAP, "洗浴用品"),
                 (BACKUP, "导出备份"),
             ];
             let mut v: Vec<_> = items
@@ -141,9 +152,9 @@ pub(super) fn buttons(page: Page, tabs: bool) -> Vec<Button> {
                         label,
                         [
                             16 + (i as i32 % 2) * 288,
-                            176 + (i as i32 / 2) * 40,
+                            168 + (i as i32 / 2) * 31,
                             280,
-                            34,
+                            28,
                         ],
                         Setting,
                         None,
@@ -196,7 +207,8 @@ pub(super) struct Head {
 pub(super) struct StatusBody {
     pub vitals: [i32; 4],
     pub history: String,
-    pub traits: [u8; 3],
+    pub traits: [u8; 10],
+    pub profile: Option<String>,
     pub mood: String,
     pub response: String,
     pub supplies: String,
@@ -204,6 +216,10 @@ pub(super) struct StatusBody {
 
 #[derive(Clone, PartialEq)]
 pub(super) struct HouseBody {
+    pub companion: Option<Portrait>,
+    pub flipped: bool,
+    pub watered: bool,
+    pub raining: bool,
     pub wall: [Option<WallGift>; 2],
     pub pet: Option<Portrait>,
     pub sleeping: bool,
@@ -316,16 +332,6 @@ pub(super) fn journal_pages(postcards: &[bool]) -> Vec<std::ops::Range<usize>> {
     }
     pages.push(start..postcards.len());
     pages
-}
-
-pub(super) fn emotion_word(emotion: f64) -> &'static str {
-    match emotion {
-        e if e > 40.0 => "雀跃",
-        e if e > 10.0 => "愉快",
-        e if e > -10.0 => "平静",
-        e if e > -40.0 => "有点闷",
-        _ => "低落",
-    }
 }
 
 /// SAFETY: `w` must be a live window owned by this thread.
@@ -587,35 +593,68 @@ unsafe fn bubble(p: &Paint, t: &Theme, text: &str, r: RECT) {
 
 unsafe fn status(p: &Paint, t: &Theme, s: &StatusBody) {
     let pal = &t.palette;
-    section(p, t, "生活状态", &s.history, 174);
-    for (i, (label, value)) in ["饱腹", "体力", "清洁", "心情"]
+    if let Some(profile) = &s.profile {
+        section(p, t, "个性档案", &s.history, 174);
+        for (i, (label, value)) in [
+            "活泼",
+            "亲人",
+            "贪吃",
+            "好奇",
+            "勇敢",
+            "独立",
+            "爱干净",
+            "社交",
+            "慵懒",
+            "敏感",
+        ]
         .iter()
-        .zip(s.vitals)
+        .zip(s.traits)
         .enumerate()
-    {
-        let x = 16 + 144 * i as i32;
-        p.text(label, rect(x, 204, 70, 22), 13, 400, pal.muted.0, LEFT);
-        p.text(
-            &value.to_string(),
-            rect(x + 60, 200, 76, 28),
-            20,
-            700,
-            pal.ink.0,
-            RIGHT,
-        );
-        p.bar(rect(x, 230, 136, 6), value, pal.bars[i].0, pal.line.0);
-    }
-    p.text("性格", rect(16, 250, 40, 24), 13, 600, pal.muted.0, LEFT);
-    let mut x = 56;
-    for (label, value) in ["活泼", "亲人", "贪吃"].iter().zip(s.traits) {
-        x = p.chip(
-            &format!("{label} {value}"),
-            x,
-            251,
-            22,
-            pal.soft.0,
-            pal.ink.0,
-        ) + 6;
+        {
+            let x = 16 + 116 * (i as i32 % 5);
+            let y = 199 + 23 * (i as i32 / 5);
+            p.text(label, rect(x, y, 48, 22), 13, 500, pal.muted.0, LEFT);
+            p.text(
+                &value.to_string(),
+                rect(x + 52, y, 38, 22),
+                14,
+                700,
+                pal.ink.0,
+                RIGHT,
+            );
+        }
+        p.chip(profile, 16, 251, 22, pal.soft.0, pal.ink.0);
+    } else {
+        section(p, t, "生活状态", &s.history, 174);
+        for (i, (label, value)) in ["饱腹", "体力", "清洁", "心情"]
+            .iter()
+            .zip(s.vitals)
+            .enumerate()
+        {
+            let x = 16 + 144 * i as i32;
+            p.text(label, rect(x, 204, 70, 22), 13, 400, pal.muted.0, LEFT);
+            p.text(
+                &value.to_string(),
+                rect(x + 60, 200, 76, 28),
+                20,
+                700,
+                pal.ink.0,
+                RIGHT,
+            );
+            p.bar(rect(x, 230, 136, 6), value, pal.bars[i].0, pal.line.0);
+        }
+        p.text("性格", rect(16, 250, 40, 24), 13, 600, pal.muted.0, LEFT);
+        let mut x = 56;
+        for (label, value) in ["活泼", "亲人", "贪吃"].iter().zip(s.traits) {
+            x = p.chip(
+                &format!("{label} {value}"),
+                x,
+                251,
+                22,
+                pal.soft.0,
+                pal.ink.0,
+            ) + 6;
+        }
     }
     let mood = format!("情绪 · {}", s.mood);
     let w = p.text_width(&mood, 12, 500) + 16;
@@ -673,6 +712,17 @@ unsafe fn house(p: &Paint, t: &Theme, h: &HouseBody) {
     if let Some(c) = &t.celestial {
         p.ellipse(rect(316, 198, 14, 14), c.color.0);
     }
+    if h.raining {
+        p.fill(rect(236, 190, 104, 68), 0x7398ae);
+        for i in 0..22 {
+            let x = 242 + i * 23 % 92;
+            let y = 192 + i * 13 % 56;
+            p.poly(
+                &[(x, y), (x + 2, y), (x - 1, y + 7), (x - 3, y + 7)],
+                0xc9ebf4,
+            );
+        }
+    }
     p.fill(rect(286, 190, 4, 68), room.trim.0);
     p.fill(rect(236, 222, 104, 4), room.trim.0);
     p.fill(rect(228, 262, 120, 6), room.wood.0);
@@ -683,17 +733,30 @@ unsafe fn house(p: &Paint, t: &Theme, h: &HouseBody) {
     }
     p.ellipse(rect(220, 318, 180, 34), room.rug.0);
     p.ellipse(rect(236, 323, 148, 24), mix(room.rug.0, 0xffffff, 50));
-    // Bed.
-    p.fill(rect(40, 268, 10, 72), room.wood.0);
-    p.fill(rect(50, 300, 120, 26), room.wood.0);
-    p.fill(rect(50, 290, 120, 16), pal.bars[3].0);
-    p.fill(rect(54, 286, 30, 12), 0xfffaf0);
-    p.fill(rect(50, 326, 6, 14), room.wood.0);
-    p.fill(rect(164, 326, 6, 14), room.wood.0);
-    // Bowl, toy and plant.
-    p.icon(Icon::Bowl, 186, 326, 2, pal.ink.0);
-    p.icon(Icon::Toy, 430, 330, 2, pal.ink.0);
+    let (bed, tub) = if h.flipped { (394, 40) } else { (40, 394) };
+    p.fill(rect(bed, 268, 10, 72), room.wood.0);
+    p.fill(rect(bed + 10, 300, 120, 26), room.wood.0);
+    p.fill(rect(bed + 10, 290, 120, 16), pal.bars[3].0);
+    p.fill(rect(bed + 14, 286, 30, 12), 0xfffaf0);
+    for x in [bed + 10, bed + 124] {
+        p.fill(rect(x, 326, 6, 14), room.wood.0);
+    }
+    p.fill(rect(tub + 100, 276, 5, 34), 0x557583);
+    p.fill(rect(tub + 86, 276, 19, 5), 0x557583);
+    p.round(rect(tub + 5, 303, 106, 37), 12, 0x50767e);
+    p.round(rect(tub + 8, 305, 100, 32), 10, 0xe1f5ef);
+    p.frame(rect(tub, 297, 116, 12), 0x50767e, 0xffffff);
+    p.fill(rect(tub + 7, 300, 102, 5), 0x7bcadb);
+    for (dx, y) in [(20, 291), (32, 287), (42, 294)] {
+        p.ellipse(rect(tub + dx, y, 10, 10), 0xf4ffff);
+    }
+    p.icon(Icon::Bowl, 182, 326, 2, pal.ink.0);
+    p.icon(Icon::Bath, 208, 325, 2, pal.ink.0);
+    p.icon(Icon::Toy, 362, 334, 2, pal.ink.0);
     p.icon(Icon::Plant, 536, 280, 4, pal.ink.0);
+    if h.watered {
+        p.icon(Icon::Heart, 548, 266, 1, pal.ink.0);
+    }
     // Shelf with every owned souvenir.
     for y in [214, 250] {
         p.fill(rect(388, y, 132, 5), room.wood.0);
@@ -747,10 +810,25 @@ unsafe fn house(p: &Paint, t: &Theme, h: &HouseBody) {
             );
         }
         (Some(pic), _, true) => {
-            p.portrait(pic, 112, 304, 90, 56, None, None);
-            p.text("Z z", rect(140, 252, 40, 22), 14, 700, pal.muted.0, LEFT);
+            p.portrait(pic, bed + 72, 304, 90, 56, None, None);
+            p.text(
+                "Z z",
+                rect(bed + 96, 252, 40, 22),
+                14,
+                700,
+                pal.muted.0,
+                LEFT,
+            );
         }
-        (Some(pic), _, false) => p.portrait(pic, 310, 340, 110, 80, None, shadow),
+        (Some(pic), _, false) => {
+            if let Some(other) = &h.companion {
+                p.portrait(pic, 264, 340, 62, 66, None, shadow);
+                p.portrait(other, 334, 340, 62, 66, None, shadow);
+                p.icon(Icon::Heart, 292, 275, 2, pal.ink.0);
+            } else {
+                p.portrait(pic, 304, 340, 100, 72, None, shadow)
+            }
+        }
         _ => {}
     }
     bubble(p, t, &h.note, rect(16, 382, 568, 40));
@@ -1141,13 +1219,13 @@ pub(super) unsafe fn draw_item(item: &DRAWITEMSTRUCT) -> bool {
                     );
                 }
                 _ => {
-                    let size = if spec.kind == Kind::Tab || h < 40 {
+                    let size = if spec.kind == Kind::Tab || h < 40 || w <= 110 {
                         13
                     } else {
                         15
                     };
-                    let scale =
-                        if h >= 40 { 2 } else { 1 } + i32::from(h >= 40 && spec.kind != Kind::Tab);
+                    let scale = if h >= 40 { 2 } else { 1 }
+                        + i32::from(w > 110 && h >= 40 && spec.kind != Kind::Tab);
                     let icon_w = spec.icon.map_or(0, |_| 10 * scale + 6);
                     let text_w = p.text_width(&label, size, 600);
                     let start = (w - icon_w - text_w) / 2;
@@ -1207,7 +1285,11 @@ mod tests {
             Page::Adopt,
         ] {
             for b in buttons(page, true) {
-                assert!(![NAME_INPUT, ADOPT_LIST].contains(&(b.id as i32)), "{}", b.label);
+                assert!(
+                    ![NAME_INPUT, ADOPT_LIST].contains(&(b.id as i32)),
+                    "{}",
+                    b.label
+                );
                 let [x, y, w, h] = b.at;
                 assert!(
                     x >= 0 && y >= 0 && x + w <= WIDTH && y + h <= HEIGHT,

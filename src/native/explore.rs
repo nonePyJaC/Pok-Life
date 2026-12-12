@@ -115,6 +115,10 @@ enum Destination {
 enum Phase {
     Rest(Instant),
     Stroll(Point),
+    Run(Point),
+    Approach(Instant),
+    ToEdge(Point),
+    Climb(Point),
     Jump {
         from: Point,
         to: Destination,
@@ -129,12 +133,26 @@ enum Phase {
     Fall,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Outing<'a> {
+    pub area: RECT,
+    pub home: i32,
+    pub range: i32,
+    pub curiosity: u8,
+    pub walking: bool,
+    pub edges: &'a [Ledge],
+    pub owner: Option<Point>,
+    pub sociability: u8,
+    pub vigor: u8,
+}
+
 pub(super) struct Explorer {
     phase: Phase,
     seed: u64,
+    next_visit: Instant,
 }
 
-fn towards(from: Point, to: Point, speed: f64) -> Point {
+pub(super) fn towards(from: Point, to: Point, speed: f64) -> Point {
     let (dx, dy) = (f64::from(to.0 - from.0), f64::from(to.1 - from.1));
     let step = (speed / dx.hypot(dy).max(1.0)).min(1.0);
     (
@@ -148,6 +166,7 @@ impl Explorer {
         Self {
             phase: Phase::Rest(now + Duration::from_millis(800 + id % 7 * 420)),
             seed: id,
+            next_visit: now + Duration::from_secs(12),
         }
     }
 
@@ -170,7 +189,13 @@ impl Explorer {
     pub(super) fn animating(&self) -> bool {
         matches!(
             self.phase,
-            Phase::Stroll(_) | Phase::Jump { .. } | Phase::Fall
+            Phase::Stroll(_)
+                | Phase::Run(_)
+                | Phase::Approach(_)
+                | Phase::ToEdge(_)
+                | Phase::Climb(_)
+                | Phase::Jump { .. }
+                | Phase::Fall
         ) || matches!(self.phase,Phase::Watch{offset,stroll_to,..} if offset!=stroll_to)
     }
 
@@ -197,6 +222,10 @@ impl Explorer {
         match self.phase {
             Phase::Rest(_) => ("停下来张望", Pose::Idle),
             Phase::Stroll(_) => ("探索桌面", Pose::Walk),
+            Phase::Run(_) => ("小跑着探路", Pose::Walk),
+            Phase::ToEdge(_) => ("走向屏幕边缘", Pose::Walk),
+            Phase::Climb(_) => ("沿着屏幕攀爬", Pose::Walk),
+            Phase::Approach(_) => ("过来看看你", Pose::Walk),
             Phase::Jump { .. } => ("跳跃中", Pose::Hop),
             Phase::Watch {
                 offset, stroll_to, ..
@@ -206,17 +235,25 @@ impl Explorer {
         }
     }
 
-    pub(super) fn step(
-        &mut self,
-        now: Instant,
-        foot: Point,
-        area: RECT,
-        home: i32,
-        range: i32,
-        curiosity: u8,
-        walking: bool,
-        edges: &[Ledge],
-    ) -> Point {
+    pub(super) fn running(&self) -> bool {
+        matches!(self.phase, Phase::Run(_))
+    }
+    pub(super) fn following(&self) -> bool {
+        matches!(self.phase, Phase::Approach(_))
+    }
+
+    pub(super) fn step(&mut self, now: Instant, foot: Point, outing: Outing<'_>) -> Point {
+        let Outing {
+            area,
+            home,
+            range,
+            curiosity,
+            walking,
+            edges,
+            owner,
+            sociability,
+            vigor,
+        } = outing;
         let (mut left, top) = constrain((area.left, area.top), area);
         let (mut right, bottom) = constrain((area.right, area.bottom), area);
         if range > 0 {
@@ -238,6 +275,30 @@ impl Explorer {
         match self.phase {
             Phase::Rest(until) if now < until || !walking => foot,
             Phase::Rest(_) => {
+                let roll = self.roll(100);
+                if now >= self.next_visit
+                    && roll < u64::from(sociability) / 3
+                    && owner.is_some_and(|(x, y)| {
+                        (left..=right).contains(&x) && (top..=bottom).contains(&y)
+                    })
+                {
+                    self.phase = Phase::Approach(now + Duration::from_secs(6));
+                    self.next_visit = now + Duration::from_secs(90);
+                    return foot;
+                }
+                if vigor > 0 && roll >= 100 - u64::from(curiosity) / 4 {
+                    let side = if foot.0 - left < right - foot.0 {
+                        left
+                    } else {
+                        right
+                    };
+                    if side == constrain((area.left, top), area).0
+                        || side == constrain((area.right, top), area).0
+                    {
+                        self.phase = Phase::ToEdge((side, foot.1));
+                        return foot;
+                    }
+                }
                 let edges: Vec<_> = edges.iter().filter(|e| usable(e)).collect();
                 if !edges.is_empty() && self.roll(100) < 50 + u64::from(curiosity) / 2 {
                     let e = edges[self.roll(edges.len() as u64) as usize];
@@ -255,13 +316,49 @@ impl Explorer {
                 } else {
                     let x = left + self.roll((right - left + 1) as u64) as i32;
                     let y = top + self.roll((bottom - top + 1) as u64) as i32;
-                    self.phase = Phase::Stroll((x, y));
+                    self.phase = if self.roll(100) < u64::from(vigor) / 2 {
+                        Phase::Run((x, y))
+                    } else {
+                        Phase::Stroll((x, y))
+                    };
                 }
                 foot
             }
-            Phase::Stroll(goal) => {
+            Phase::Approach(until) => {
+                let Some((x, y)) = owner.filter(|&(x, y)| {
+                    now < until && (left..=right).contains(&x) && (top..=bottom).contains(&y)
+                }) else {
+                    self.rest(now, curiosity);
+                    return foot;
+                };
+                let gap = 88;
+                if (foot.0 - x).abs() <= gap && (foot.1 - y).abs() <= gap {
+                    self.rest(now, curiosity);
+                    return foot;
+                }
+                towards(foot, (x, y), 5.0)
+            }
+            Phase::ToEdge(goal) => {
+                let target = (goal.0.clamp(left, right), goal.1.clamp(top, bottom));
+                let pos = towards(foot, target, 6.0);
+                if pos == target {
+                    let direction = if pos.1 - top > bottom - pos.1 { -1 } else { 1 };
+                    self.phase =
+                        Phase::Climb((pos.0, (pos.1 + direction * 240).clamp(top, bottom)));
+                }
+                pos
+            }
+            Phase::Climb(goal) => {
+                let target = (goal.0.clamp(left, right), goal.1.clamp(top, bottom));
+                let pos = towards(foot, target, 3.0);
+                if pos == target {
+                    self.rest(now, curiosity);
+                }
+                pos
+            }
+            Phase::Stroll(goal) | Phase::Run(goal) => {
                 let goal = (goal.0.clamp(left, right), goal.1.clamp(top, bottom));
-                let pos = towards(foot, goal, 4.0);
+                let pos = towards(foot, goal, if self.running() { 8.0 } else { 4.0 });
                 if pos == goal {
                     self.rest(now, curiosity);
                 }
@@ -395,12 +492,17 @@ mod tests {
                 pos = pet.step(
                     start + Duration::from_millis(33 * tick),
                     pos,
-                    area,
-                    home,
-                    300,
-                    60,
-                    true,
-                    &[],
+                    Outing {
+                        area,
+                        home,
+                        range: 300,
+                        curiosity: 60,
+                        walking: true,
+                        edges: &[],
+                        owner: None,
+                        sociability: 0,
+                        vigor: 0,
+                    },
                 );
                 assert!((home - 300..=home + 300).contains(&pos.0));
                 assert!((-30..=958).contains(&pos.1));
@@ -411,6 +513,54 @@ mod tests {
             paths.push(path);
         }
         assert_ne!(paths[0], paths[1]);
+    }
+
+    #[test]
+    fn approach_respects_distance_and_switch_and_edges_stay_in_bounds() {
+        let start = Instant::now();
+        let area = RECT {
+            left: 0,
+            top: 0,
+            right: 900,
+            bottom: 640,
+        };
+        let mut outing = Outing {
+            area,
+            home: 440,
+            range: 0,
+            curiosity: 80,
+            walking: true,
+            edges: &[],
+            owner: Some((700, 360)),
+            sociability: 95,
+            vigor: 95,
+        };
+        let mut e = Explorer::new(8, start);
+        e.phase = Phase::Approach(start + Duration::from_secs(6));
+        let mut foot = (460, 360);
+        for i in 1..70 {
+            foot = e.step(start + Duration::from_millis(i * 33), foot, outing);
+            if !e.following() {
+                break;
+            }
+        }
+        assert!((80..=88).contains(&(700 - foot.0)));
+        e.phase = Phase::Approach(start + Duration::from_secs(6));
+        outing.owner = None;
+        assert_eq!(e.step(start, foot, outing), foot);
+        assert!(!e.following());
+        let mut climbed = false;
+        let mut ran = false;
+        for i in 0..12000 {
+            foot = e.step(start + Duration::from_millis(i * 33), foot, outing);
+            assert_eq!(constrain(foot, area), foot);
+            if matches!(e.phase, Phase::Climb(_)) {
+                climbed = true;
+                assert!(matches!(foot.0, 45 | 855));
+            }
+            ran |= e.running();
+        }
+        assert!(climbed && ran);
     }
 
     #[test]
@@ -447,17 +597,19 @@ mod tests {
                 stroll_to: 60,
                 until: start,
             };
-            let mut foot = pet.step(start, (140, 200), area, 600, 0, 70, true, &edges);
-            foot = pet.step(
-                start + Duration::from_secs(2),
-                foot,
+            let outing = Outing {
                 area,
-                600,
-                0,
-                70,
-                true,
-                &edges,
-            );
+                home: 600,
+                range: 0,
+                curiosity: 70,
+                walking: true,
+                edges: &edges,
+                owner: None,
+                sociability: 0,
+                vigor: 0,
+            };
+            let mut foot = pet.step(start, (140, 200), outing);
+            foot = pet.step(start + Duration::from_secs(2), foot, outing);
             if matches!(pet.phase, Phase::Watch { window: 2, .. }) {
                 assert_eq!(foot.1, 360);
                 crossed = true;

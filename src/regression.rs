@@ -980,3 +980,127 @@ fn zero_berry_trip_returns_seed_for_all_five_uses_in_either_departure_mode() {
         assert!(verified, "no seed found in travel mode invited={invited}");
     }
 }
+
+#[test]
+fn house_care_shared_play_and_reconciliation_persist() {
+    use crate::game::Together;
+    let (c, mut w, a) = family();
+    let b = w.adopt("沫沫", "sprout", &c).unwrap();
+    w.care(a, Care::Plant, &c).unwrap();
+    assert!(w.care(b, Care::Plant, &c).is_err());
+    w.care(b, Care::Drink, &c).unwrap();
+    assert!(w.care(b, Care::Drink, &c).is_err());
+    w.cursor += 10;
+    w.together(a, b, Together::Play, &c).unwrap();
+    assert_eq!(w.pets[0].until, w.pets[1].until);
+    assert_eq!(w.pets[1].memory.partner, Some(a));
+    assert!(w.together(b, a, Together::Gift, &c).is_err());
+    assert_eq!(w.quantity("berry"), 3);
+    w.cursor += 70;
+    w.together(b, a, Together::Gift, &c).unwrap();
+    assert_eq!(w.quantity("berry"), 2);
+    w.cursor += 70;
+    w.together(a, b, Together::Quarrel, &c).unwrap();
+    let temp = Temp::new();
+    let store = Store::open(&temp.0).unwrap();
+    store.save(&w).unwrap();
+    let (mut replay, _) = store.load().unwrap();
+    assert!(replay.together(b, a, Together::Rest, &c).is_err());
+    replay.together(b, a, Together::MakeUp, &c).unwrap();
+    assert!(replay.quarrels.is_empty());
+    for kind in ["pair_play", "present", "quarrel", "make_up"] {
+        assert_eq!(replay.diary.iter().filter(|e| e.kind == kind).count(), 2);
+    }
+    assert_eq!(replay.pet(a).unwrap().memory.trust, 1);
+}
+
+#[test]
+fn autonomous_care_has_boundaries_and_food_preferences_survive_reloading() {
+    let (c, mut w, id) = family();
+    let p = &mut w.pets[0];
+    p.stats.cleanliness = 12.;
+    p.stats.health = 80.;
+    p.stats.satiety = 60.;
+    p.stats.mood = 80.;
+    let mut groomed = false;
+    for t in START + 2..START + 200 {
+        let mut trial = w.clone();
+        trial.advance(t, &c, false, false, 30, None);
+        if trial.pets[0].activity == Activity::Groom {
+            assert!(trial.pets[0].stats.cleanliness > 12.);
+            trial.advance(t + 7, &c, false, false, 30, None);
+            assert_ne!(trial.pets[0].activity, Activity::Groom);
+            groomed = true;
+            break;
+        }
+    }
+    assert!(groomed);
+    w.pets[0].stats.health = 30.;
+    assert!(w.care(id, Care::Feed(Food::Berry), &c).is_err());
+    assert_eq!(w.quantity("berry"), 3);
+    for _ in 0..5 {
+        w.pets[0].stats.satiety = 28.;
+        w.care(id, Care::Feed(Food::Kibble), &c).unwrap();
+    }
+    let tmp = Temp::new();
+    let store = Store::open(&tmp.0).unwrap();
+    store.save(&w).unwrap();
+    let (loaded, _) = store.load().unwrap();
+    assert_eq!(loaded.pet(id).unwrap().favorite_food(), "kibble");
+    assert_eq!(loaded.pet(id).unwrap().memory.trust, 1);
+}
+
+#[test]
+fn evolution_checks_local_hour_place_and_event_together() {
+    use crate::game::Route;
+    let (mut c, mut w, id) = family();
+    let rule = c
+        .species
+        .get_mut("sprout")
+        .unwrap()
+        .evolution
+        .as_mut()
+        .unwrap();
+    rule.hours = Some([20, 6]);
+    rule.route = Some(Route::Creek);
+    rule.encounter = Some("creek_pool".into());
+    rule.journeys = 1;
+    let p = &mut w.pets[0];
+    p.bond = 20;
+    p.experience = 50;
+    p.journeys = 1;
+    p.memory.visits.insert(Route::Creek, 1);
+    let midnight = START / 86400 * 86400;
+    assert!(rule.check(p, midnight, 0).is_err());
+    p.memory.encounters.insert("creek_pool".into());
+    assert!(rule.check(p, midnight, 0).is_ok());
+    assert!(rule.check(p, midnight, 8 * 3600).is_err());
+    w.cursor = midnight + 19 * 3600 + 3599;
+    w.advance(w.cursor + 1, &c, false, false, 30, None);
+    assert_eq!(w.pet(id).unwrap().species, "bloom");
+    assert!(w.dex["bloom"].evolved);
+}
+
+#[test]
+fn preferred_toy_and_soap_change_care_and_home_has_a_cooldown() {
+    let (c, mut w, id) = family();
+    w.pets[0].stats.cleanliness = 20.;
+    w.pets[0].stats.mood = 20.;
+    let mut other = w.clone();
+    w.care(id, Care::HerbalBath, &c).unwrap();
+    other.care(id, Care::Bath, &c).unwrap();
+    assert!(w.pets[0].stats.cleanliness < other.pets[0].stats.cleanliness);
+    assert!(w.pets[0].stats.mood > other.pets[0].stats.mood);
+    w.care(id, Care::Bell, &c).unwrap();
+    other.care(id, Care::Toy, &c).unwrap();
+    assert!(w.pets[0].stats.energy > other.pets[0].stats.energy);
+    let tmp = Temp::new();
+    let store = Store::open(&tmp.0).unwrap();
+    store.save(&w).unwrap();
+    assert!(store.load().unwrap().0.pets[0].likes_bell());
+    assert!(!other.pets[0].likes_bell());
+    w.care(id, Care::Home, &c).unwrap();
+    w.pets[0].stats.health = 32.;
+    w.advance(START + 46, &c, false, false, 30, None);
+    assert_ne!(w.pets[0].activity, Activity::Home);
+}

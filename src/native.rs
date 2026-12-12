@@ -4,6 +4,7 @@ mod goods;
 mod icons;
 mod paint;
 mod quick;
+mod reaction;
 mod views;
 use crate::game::WallGift;
 use crate::sprite::props::{self, Prop};
@@ -19,7 +20,7 @@ pub(crate) unsafe fn status_tab(msg: &MSG) -> bool {
 
 use crate::{
     desktop::{checked, pump, Layer, TestDesktop},
-    game::{Activity, Care, World},
+    game::{Activity, Care, Together, World},
     session::{Session, DITTO, EEVEE},
     sprite::{bath, AnimationSet, Pose},
     storage::{self, Store},
@@ -314,6 +315,16 @@ const KITCHEN: usize = 138;
 const MARKET: usize = 139;
 const ITEMS: usize = 142;
 const RECEIPTS: usize = 143;
+const TOPMOST: usize = 144;
+const APPROACH: usize = 145;
+const FACILITIES: usize = 146;
+const PARTNERS: usize = 147;
+const FURNISH: usize = 148;
+const HOME: usize = 149;
+const SCRUB: usize = 150;
+const BUBBLES: usize = 151;
+const SOAP: usize = 152;
+const PROFILE: usize = 153;
 
 struct Panel {
     window: Window,
@@ -666,6 +677,8 @@ struct Animal {
     visible: bool,
     top_left: (i32, i32),
     body: RECT,
+    bubble: Option<reaction::Bubble>,
+    evolution_until: Option<Instant>,
     painted_feedback: u8,
 }
 
@@ -689,6 +702,8 @@ impl Animal {
             visible: false,
             top_left: foot,
             body: paint::rect(foot.0, foot.1, 0, 0),
+            bubble: None,
+            evolution_until: None,
             painted_feedback: 0,
         })
     }
@@ -712,14 +727,21 @@ struct Drag {
 enum CareOrigin {
     Menu,
     Shortcut,
+    Place,
     Autonomous,
+}
+
+struct Placement {
+    dragging: bool,
+    expires: Instant,
 }
 
 enum Effect {
     Feeding {
         id: u64,
         care: Care,
-        target: i32,
+        target: (i32, i32),
+        placement: Option<Placement>,
         food: Layer,
         bite: u8,
         arrived: Option<Instant>,
@@ -727,6 +749,7 @@ enum Effect {
     Bath {
         id: u64,
         done: Instant,
+        manual: Option<reaction::Scrub>,
     },
 }
 
@@ -769,6 +792,7 @@ struct App {
     images: BTreeMap<String, AnimationSet>,
     eevee: Option<AnimationSet>,
     mess: BTreeMap<u64, Layer>,
+    balls: BTreeMap<u64, Layer>,
     selected: Option<u64>,
     moving: bool,
     drag: Option<Drag>,
@@ -777,8 +801,10 @@ struct App {
     effect: Option<Effect>,
     quit: bool,
     draws: u64,
+    started: Instant,
     smoke: Option<Smoke>,
     journal_page: usize,
+    show_traits: bool,
     foreground: (HWND, Option<String>),
     edges: Vec<explore::Ledge>,
     refresh_edges: Instant,
@@ -831,6 +857,7 @@ impl App {
             images: BTreeMap::new(),
             eevee,
             mess: BTreeMap::new(),
+            balls: BTreeMap::new(),
             moving: false,
             drag: None,
             gesture: None,
@@ -838,7 +865,9 @@ impl App {
             effect: None,
             quit: false,
             draws: 0,
+            started: Instant::now(),
             journal_page: 0,
+            show_traits: false,
             foreground: (null_mut(), None),
             edges: Vec::new(),
             refresh_edges: Instant::now(),
@@ -862,11 +891,11 @@ impl App {
         Ok(())
     }
 
-    /// Idle portrait for a species. Eevee without its local art uses Sprout only if `fallback`.
-    fn portrait(&mut self, key: &str, fallback: bool) -> Option<Portrait> {
+    /// Eevee without its local art uses Sprout only if fallback is enabled.
+    fn portrait(&mut self, key: &str, fallback: bool, pose: Pose) -> Option<Portrait> {
         if key == EEVEE {
             if let Some(eevee) = &self.eevee {
-                return Some(eevee.frame(Pose::Idle, 0, 0).into());
+                return Some(eevee.frame(pose, 0, 0).into());
             }
             if !fallback {
                 return None;
@@ -879,7 +908,7 @@ impl App {
             &self.session.store.root,
             &mut self.session.asset_notices,
         );
-        Some(art.frame(Pose::Idle, 0, 0).into())
+        Some(art.frame(pose, 0, 0).into())
     }
 
     fn diary_of_selected(&self) -> Vec<&crate::game::Entry> {
@@ -1017,7 +1046,19 @@ impl App {
         let sys = |e: io::Error| e.to_string();
         match command {
             0 => {}
-            STATUS => self.page(Page::Status).map_err(sys)?,
+            STATUS => {
+                self.show_traits = false;
+                self.page(Page::Status).map_err(sys)?;
+            }
+            PROFILE => self.show_traits = !self.show_traits,
+            SOAP => {
+                if matches!(self.effect, Some(Effect::Bath { .. })) {
+                    return Err("等洗完这次澡再换香皂吧。".into());
+                }
+                self.session
+                    .setting(|s| s.herbal = !s.herbal)
+                    .map_err(sys)?;
+            }
             SETTINGS => self.page(Page::Settings).map_err(sys)?,
             JOURNAL => self.page(Page::Journal).map_err(sys)?,
             HOUSE => self.page(Page::House).map_err(sys)?,
@@ -1059,6 +1100,7 @@ impl App {
                 self.update_panel(Instant::now());
             }
             NEXT => {
+                self.session.notice.clear();
                 self.journal_page = 0;
                 let pets = &self.session.world.pets;
                 if !pets.is_empty() {
@@ -1072,6 +1114,75 @@ impl App {
             FEED => self.start_care(Care::Feed(Food::Berry))?,
             KIBBLE => self.start_care(Care::Feed(Food::Kibble))?,
             BATH => self.start_care(Care::Bath)?,
+            SCRUB => {
+                let id = self.selection()?;
+                if !self.animals.get(&id).is_some_and(|a| a.visible) {
+                    return Err("请先让它回到桌面。".into());
+                }
+                self.start_care(Care::Bath)?;
+                self.effect = Some(Effect::Bath {
+                    id,
+                    done: Instant::now() + Duration::from_secs(60),
+                    manual: Some(reaction::Scrub::default()),
+                });
+                self.session.notice = "按住宠物左右搓洗，等水冲净后再擦干。".into();
+            }
+            BUBBLES => self
+                .session
+                .setting(|s| s.bubbles = !s.bubbles)
+                .map_err(sys)?,
+            HOME => self.start_care(Care::Home)?,
+            FACILITIES => {
+                let id = self.selection()?;
+                let home = if self.session.world.pet(id)?.activity == Activity::Home {
+                    "回到桌面"
+                } else {
+                    "回小屋休息"
+                };
+                let owner = self
+                    .panel
+                    .as_ref()
+                    .map_or(self.controller.0, |p| p.window.0);
+                match menu(
+                    owner,
+                    &[
+                        (1, "床铺 · 睡觉"),
+                        (2, "食盆 · 喂口粮"),
+                        (3, "水碗 · 喝水"),
+                        (4, "浴缸 · 洗澡"),
+                        (5, "盆栽 · 浇水"),
+                        (6, "皮球 · 玩耍"),
+                        (8, "铃铛 · 玩耍"),
+                        (7, home),
+                    ],
+                ) {
+                    1 => self.issue(SLEEP)?,
+                    2 => self.start_care(Care::Feed(Food::Kibble))?,
+                    3 => self.start_care(Care::Drink)?,
+                    4 => self.start_care(Care::Bath)?,
+                    5 => self.start_care(Care::Plant)?,
+                    6 => self.issue(TOY)?,
+                    8 => self.start_care(Care::Bell)?,
+                    7 => self.start_care(Care::Home)?,
+                    _ => return Ok(()),
+                }
+            }
+            PARTNERS => self.invite_friend()?,
+            FURNISH => {
+                let owner = self
+                    .panel
+                    .as_ref()
+                    .map_or(self.controller.0, |p| p.window.0);
+                match menu(owner, &[(1, "调整床铺和浴缸的位置"), (2, "布置旅行挂饰")])
+                {
+                    1 => self.session.change(|w, _| {
+                        w.furniture_flipped = !w.furniture_flipped;
+                        Ok(())
+                    })?,
+                    2 => self.issue(DECORATE)?,
+                    _ => {}
+                }
+            }
             SLEEP => self.start_care(Care::Sleep)?,
             TOY => self.start_care(Care::Toy)?,
             CLEAN => {
@@ -1128,6 +1239,24 @@ impl App {
                     sprite.home = sprite.foot.0;
                     sprite.target = None;
                 }
+                if self
+                    .session
+                    .world
+                    .pets
+                    .iter()
+                    .any(|p| p.activity == Activity::Home)
+                {
+                    self.session.change(|w, _| {
+                        for p in &mut w.pets {
+                            if p.activity == Activity::Home {
+                                p.activity = Activity::Idle;
+                                p.until = w.cursor + 3;
+                                p.response = "回到桌面啦。".into();
+                            }
+                        }
+                        Ok(())
+                    })?;
+                }
                 if self.session.world.pets.is_empty() {
                     self.page(Page::Adopt).map_err(sys)?;
                 }
@@ -1181,6 +1310,14 @@ impl App {
                         _ => 80,
                     }
                 })
+                .map_err(sys)?,
+            TOPMOST => self
+                .session
+                .setting(|s| s.topmost = !s.topmost)
+                .map_err(sys)?,
+            APPROACH => self
+                .session
+                .setting(|s| s.approach = !s.approach)
                 .map_err(sys)?,
             FULLSCREEN => self
                 .session
@@ -1266,6 +1403,23 @@ impl App {
         if self.shortcuts.as_ref().is_some_and(|h| h.owns(window)) {
             return self.shortcut_input(message, detail);
         }
+        if let Some(Effect::Feeding {
+            food,
+            placement: Some(placement),
+            ..
+        }) = &mut self.effect
+        {
+            if food.hwnd == window {
+                if message == WM_LBUTTONDOWN {
+                    placement.dragging = true;
+                }
+                if message == WM_RBUTTONUP {
+                    self.effect = None;
+                    self.session.notice = "已取消投喂。".into();
+                }
+                return Ok(());
+            }
+        }
         if message == WM_LBUTTONDOWN {
             if let Some(id) = self
                 .mess
@@ -1285,6 +1439,36 @@ impl App {
         else {
             return Ok(());
         };
+        if let Some(Effect::Bath {
+            id: target,
+            manual: Some(scrub),
+            ..
+        }) = &mut self.effect
+        {
+            if *target == id
+                && matches!(
+                    message,
+                    WM_LBUTTONDOWN
+                        | WM_MOUSEMOVE
+                        | WM_LBUTTONUP
+                        | WM_CANCELMODE
+                        | WM_CAPTURECHANGED
+                )
+            {
+                let animal = &self.animals[&id];
+                let down = message == WM_LBUTTONDOWN
+                    || (message == WM_MOUSEMOVE
+                        && unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0);
+                let point = down.then_some((detail as i16 as i32, (detail >> 16) as i16 as i32));
+                scrub.touch(
+                    point,
+                    (animal.body.left + animal.body.right) / 2 - animal.top_left.0,
+                    animal.size.max(1),
+                    Instant::now(),
+                );
+                return Ok(());
+            }
+        }
         if matches!(message, WM_RBUTTONUP | WM_LBUTTONDOWN) {
             self.shortcuts = None;
         }
@@ -1420,6 +1604,7 @@ impl App {
             Cook(String),
             Invite,
             Eat(Food),
+            Place(Food),
             Wait,
             Unpack,
         }
@@ -1453,14 +1638,21 @@ impl App {
             }
         }
         if !pack {
-            for food in [Food::Berry, Food::Bento, Food::Rice] {
+            for food in [Food::Kibble, Food::Berry, Food::Bento, Food::Rice] {
                 let key = food.key();
-                if w.available(key) > 0 {
+                if key == "kibble" || w.available(key) > 0 {
                     choices.push((
                         format!("喂{}吃{}", w.pet(id)?.name, c.items[key].name),
                         Choice::Eat(food),
                         true,
                     ));
+                    if self.animals.get(&id).is_some_and(|a| a.visible) {
+                        choices.push((
+                            format!("拖放{} · 拖到它身边松开", c.items[key].name),
+                            Choice::Place(food),
+                            true,
+                        ));
+                    }
                 }
             }
         }
@@ -1509,11 +1701,14 @@ impl App {
             return Ok(());
         }
         let (_, choice, _) = choices.remove(picked - 1);
+        if let Choice::Place(food) = choice {
+            return self.care_for(id, Care::Feed(food), CareOrigin::Place);
+        }
         if let Choice::Eat(food) = choice {
             return self.start_care(Care::Feed(food));
         }
         self.session.notice = self.session.change(|w, c| match choice {
-            Choice::Eat(_) => unreachable!(),
+            Choice::Eat(_) | Choice::Place(_) => unreachable!(),
             Choice::Pack(key) => w.pack_meal(&key, c),
             Choice::Cook(key) => {
                 w.cook(&key, c)?;
@@ -1536,6 +1731,69 @@ impl App {
     fn start_care(&mut self, care: Care) -> Result<(), String> {
         let id = self.selection()?;
         self.care_for(id, care, CareOrigin::Menu)
+    }
+
+    fn invite_friend(&mut self) -> Result<(), String> {
+        let id = self.selection()?;
+        let owner = self
+            .panel
+            .as_ref()
+            .map_or(self.controller.0, |p| p.window.0);
+        let others: Vec<_> = self
+            .session
+            .world
+            .pets
+            .iter()
+            .filter(|p| p.id != id)
+            .collect();
+        if others.is_empty() {
+            return Err("再领养一位伙伴，就能邀请它来玩。".into());
+        }
+        let labels: Vec<_> = others
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (i + 1, p.name.as_str()))
+            .collect();
+        let Some(index) = menu(owner, &labels).checked_sub(1) else {
+            return Ok(());
+        };
+        let other = others[index].id;
+        if self
+            .effect
+            .as_ref()
+            .is_some_and(|e| [id, other].contains(&e.id()))
+        {
+            return Err("等照顾结束再邀请吧。".into());
+        }
+        let strained =
+            self.session
+                .world
+                .quarrels
+                .contains(&format!("{}:{}", id.min(other), id.max(other)));
+        let action = if strained {
+            if menu(owner, &[(1, "把小球推给对方，主动和好")]) == 0 {
+                return Ok(());
+            }
+            Together::MakeUp
+        } else {
+            match menu(
+                owner,
+                &[
+                    (1, "一起玩球"),
+                    (2, "一起休息"),
+                    (3, "送一颗树果 · 消耗 1 颗"),
+                ],
+            ) {
+                1 => Together::Play,
+                2 => Together::Rest,
+                3 => Together::Gift,
+                _ => return Ok(()),
+            }
+        };
+        self.session.notice = self
+            .session
+            .change(|w, c| w.together(id, other, action, c))?;
+        Ok(())
     }
 
     fn greet_neighbors(&mut self, now: Instant) -> Result<(), String> {
@@ -1638,16 +1896,24 @@ impl App {
                 let prop = Prop::from(portion);
                 food.submit(props::SIZE, props::SIZE, &props::pixels(prop, 0), None)
                     .map_err(|e| e.to_string())?;
+                food.set_topmost(self.session.settings.topmost)
+                    .map_err(|e| e.to_string())?;
                 food.show(true).map_err(|e| e.to_string())?;
                 self.effect = Some(Effect::Feeding {
                     id,
                     care,
-                    target: x,
+                    target: (x, y),
+                    placement: (origin == CareOrigin::Place).then_some(Placement {
+                        dragging: false,
+                        expires: now + Duration::from_secs(30),
+                    }),
                     food,
                     bite: 0,
                     arrived: None,
                 });
-                self.session.notice = if origin == CareOrigin::Autonomous {
+                self.session.notice = if origin == CareOrigin::Place {
+                    "拖动桌面上的食物，松开后它会自己走过去。Esc 可取消。"
+                } else if origin == CareOrigin::Autonomous {
                     "闻到口粮的香味，自己找到了食盆。"
                 } else if matches!(portion, Food::Bento | Food::Rice) {
                     "料理放好了，等它过来尝一口。"
@@ -1662,6 +1928,7 @@ impl App {
                 self.effect = Some(Effect::Bath {
                     id,
                     done: now + bath::DURATION,
+                    manual: None,
                 });
                 self.session.notice = "泡沫打好了，正在洗澡。".into();
             }
@@ -1674,9 +1941,79 @@ impl App {
         Ok(())
     }
 
+    fn position_food(
+        &mut self,
+        now: Instant,
+        point: (i32, i32),
+        held: bool,
+        cancel: bool,
+    ) -> io::Result<()> {
+        let Some(Effect::Feeding {
+            id,
+            care: Care::Feed(portion),
+            food,
+            placement,
+            target,
+            ..
+        }) = &mut self.effect
+        else {
+            return Ok(());
+        };
+        let Some(state) = placement else {
+            return Ok(());
+        };
+        let pet = self.session.world.pet(*id).map_err(io::Error::other)?;
+        let foot = self.animals[id].foot;
+        if cancel || now >= state.expires {
+            self.effect = None;
+            self.session.notice = "已收回食物。".into();
+        } else if state.dragging {
+            let area = work_area(foot).work;
+            *target = constrain((point.0, point.1 + props::SIZE / 2), area);
+            food.relocate(target.0 - props::SIZE / 2, target.1 - props::SIZE)?;
+            if !held {
+                let distance = f64::from(target.0 - foot.0).hypot(f64::from(target.1 - foot.1));
+                let reach = 160.
+                    + (100. - pet.stats.satiety) * 3.
+                    + if portion.key() == pet.favorite_food() {
+                        120.
+                    } else {
+                        0.
+                    };
+                let range = self.session.settings.range;
+                if distance > reach
+                    || (range > 0 && (target.0 - self.animals[id].home).abs() > range)
+                    || !(area.left..area.right).contains(&point.0)
+                    || !(area.top..area.bottom).contains(&point.1)
+                {
+                    self.session.notice = "食物离它太远了，已收回。".into();
+                    self.effect = None;
+                } else {
+                    *placement = None;
+                    self.session.notice = "发现食物了！".into();
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn advance_effect(&mut self, now: Instant) -> io::Result<()> {
         let done = match &mut self.effect {
-            Some(Effect::Bath { id, done }) if now >= *done => Some((*id, Care::Bath)),
+            Some(Effect::Bath {
+                id,
+                done,
+                manual: Some(scrub),
+            }) => {
+                if now >= *done {
+                    self.effect = None;
+                    self.session.notice = "手动洗澡已超时，随时可以重新开始。".into();
+                    return Ok(());
+                }
+                scrub
+                    .complete(self.animals[id].size.max(1))
+                    .then_some((*id, Care::Bath))
+            }
+            Some(Effect::Bath { id, done, .. }) if now >= *done => Some((*id, Care::Bath)),
             Some(Effect::Feeding {
                 id,
                 care,
@@ -1684,6 +2021,7 @@ impl App {
                 arrived,
                 food,
                 bite,
+                placement: None,
             }) => {
                 if let Some(time) = *arrived {
                     let elapsed = now.saturating_duration_since(time);
@@ -1707,11 +2045,9 @@ impl App {
                         None
                     }
                 } else {
-                    if self
-                        .animals
-                        .get(id)
-                        .is_some_and(|a| (a.foot.0 - *target).abs() <= 12)
-                    {
+                    if self.animals.get(id).is_some_and(|a| {
+                        (a.foot.0 - target.0).abs() <= 12 && (a.foot.1 - target.1).abs() <= 12
+                    }) {
                         *arrived = Some(now);
                     }
                     None
@@ -1720,12 +2056,22 @@ impl App {
             _ => None,
         };
         if let Some((id, care)) = done {
+            let care = if matches!(care, Care::Bath) && self.session.settings.herbal {
+                Care::HerbalBath
+            } else {
+                care
+            };
             self.effect = None;
             self.session.notice = self
                 .session
                 .change(|world, content| world.care(id, care, content))
                 .err()
                 .unwrap_or_default();
+            if self.session.notice.is_empty() {
+                if let Some(a) = self.animals.get_mut(&id) {
+                    a.feedback = now + Duration::from_millis(1000);
+                }
+            }
             if self.session.notice.is_empty() && !self.session.settings.silent {
                 unsafe {
                     windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(MB_OK);
@@ -1741,9 +2087,13 @@ impl App {
             (MOVE, "移动"),
             (FEED, "喂树果"),
             (KIBBLE, "喂口粮"),
+            (KITCHEN, "选择料理 / 备餐"),
             (BATH, "洗澡"),
+            (SCRUB, "手动洗澡 · 搓洗和擦干"),
             (CANCEL, "取消照顾"),
             (CLEAN, "打扫"),
+            (HOME, "回小屋休息"),
+            (PARTNERS, "邀请伙伴"),
             (HIDE, "隐藏"),
         ];
         if self
@@ -1791,22 +2141,45 @@ impl App {
         let imitating = selected
             .as_ref()
             .is_some_and(|(id, _)| self.session.is_imitating(*id, now));
+        let pose = if page == Page::House {
+            pet.map_or(Pose::Idle, |p| match p.activity {
+                Activity::Sleep | Activity::Rest => Pose::Sleep,
+                Activity::Drink => Pose::Eat,
+                Activity::Play => Pose::Hop,
+                _ => Pose::Idle,
+            })
+        } else {
+            Pose::Idle
+        };
         let pet_portrait = selected.as_ref().and_then(|(_, species)| {
             let key = if imitating {
                 EEVEE.to_owned()
             } else {
                 species.clone()
             };
-            self.portrait(&key, true)
+            self.portrait(&key, true, pose)
         });
         let species_keys: Vec<String> = match page {
             Page::Adopt => adopt_species,
             Page::Dex => self.session.content.species.keys().cloned().collect(),
             _ => Vec::new(),
         };
+        let companion = if page == Page::House {
+            self.selected
+                .and_then(|id| self.session.world.companion(id))
+                .map(|p| p.species.clone())
+                .and_then(|key| self.portrait(&key, true, pose))
+        } else {
+            None
+        };
         let portraits: BTreeMap<String, Option<Portrait>> = species_keys
             .iter()
-            .map(|key| (key.clone(), self.portrait(key, page == Page::Adopt)))
+            .map(|key| {
+                (
+                    key.clone(),
+                    self.portrait(key, page == Page::Adopt, Pose::Idle),
+                )
+            })
             .collect();
         let world = &self.session.world;
         let content = &self.session.content;
@@ -1863,6 +2236,9 @@ impl App {
                             Some(Effect::Feeding {
                                 arrived: Some(_), ..
                             }) => "进食",
+                            Some(Effect::Feeding {
+                                placement: Some(_), ..
+                            }) => "等你放下食物",
                             Some(Effect::Feeding { .. }) => "走向食物",
                             Some(Effect::Bath { .. }) => "洗澡",
                             None if matches!(pet.activity, Activity::Walk | Activity::Idle) => self
@@ -1884,16 +2260,38 @@ impl App {
                     let stats = &pet.stats;
                     head.kicker = species.map_or("宠物", |s| &s.name).to_string();
                     head.title = pet.name.clone();
-                    head.line = format!("{action}{appearance}");
+                    let dish = &content.items[pet.favorite_food()].name;
+                    let place = pet
+                        .favorite_place()
+                        .map_or(String::new(), |r| format!(" · 常去{}", r.name()));
+                    head.line = format!("{action}{appearance} · 喜欢{dish}{place}");
                     let status = views::StatusBody {
                         vitals: [stats.satiety, stats.energy, stats.cleanliness, stats.mood]
                             .map(|v| v.round() as i32),
                         history: format!(
-                            "健康 {:.0}  ·  亲密 {}  ·  成长 {}",
-                            stats.health, pet.bond, pet.experience
+                            "健康 {:.0}  ·  亲密 {}  ·  信任 {}  ·  成长 {}",
+                            stats.health, pet.bond, pet.memory.trust, pet.experience
                         ),
-                        traits: [pet.active, pet.social, pet.appetite],
-                        mood: views::emotion_word(pet.emotion).into(),
+                        traits: [
+                            pet.active,
+                            pet.attachment(),
+                            pet.appetite,
+                            pet.curiosity(),
+                            pet.courage(),
+                            pet.independence(),
+                            pet.tidiness(),
+                            pet.social,
+                            pet.laziness(),
+                            pet.sensitivity(),
+                        ],
+                        profile: self.show_traits.then(|| {
+                            format!(
+                                "偏爱{} · {}次旅行",
+                                if pet.likes_bell() { "铃铛" } else { "皮球" },
+                                pet.journeys
+                            )
+                        }),
+                        mood: pet.mood().into(),
                         response: journey.map_or_else(
                             || {
                                 if notice.is_empty() {
@@ -1960,6 +2358,7 @@ impl App {
                 let furniture = |key: &str| content.furniture.get(key).cloned().unwrap_or_default();
                 head.kicker = format!("{region} · 小屋");
                 head.title = format!("{owner}的小屋");
+                head.notice.clear();
                 head.line =
                     if let Some((name, affinity)) = pet.and_then(|p| world.closest_friend(p.id)) {
                         format!("好朋友 · {name}   友情 {affinity}/100")
@@ -1976,6 +2375,10 @@ impl App {
                 );
                 let note = if !notice.is_empty() {
                     notice.clone()
+                } else if let Some(p) =
+                    pet.filter(|p| !matches!(p.activity, Activity::Walk | Activity::Idle))
+                {
+                    p.response.clone()
                 } else if let Some(i) = featured {
                     let shelf_note = furniture("shelf");
                     format!(
@@ -1987,6 +2390,10 @@ impl App {
                     pet.map_or_else(|| furniture("bed"), |p| p.response.clone())
                 };
                 let house = views::HouseBody {
+                    companion,
+                    flipped: world.furniture_flipped,
+                    watered: world.plant_day == Some(crate::clock::day(world.cursor, offset)),
+                    raining: settings.weather && world.raining(),
                     wall: world.wall,
                     pet: pet_portrait.clone(),
                     sleeping: pet.is_some_and(|p| p.activity == Activity::Sleep),
@@ -2150,7 +2557,11 @@ impl App {
                         let sighting = world.dex.get(key);
                         views::DexCard {
                             number: i + 1,
-                            name: species.name.clone(),
+                            name: if species.rare {
+                                format!("★ {}", species.name)
+                            } else {
+                                species.name.clone()
+                            },
                             found: match sighting {
                                 Some(e) if e.evolved => views::Found::Evolved,
                                 Some(e) if e.adopted => views::Found::Adopted,
@@ -2216,9 +2627,22 @@ impl App {
         unsafe {
             match page {
                 Page::Status => {
+                    views::sync(
+                        w,
+                        PROFILE,
+                        pets > 0,
+                        Some(if self.show_traits {
+                            "生活状态"
+                        } else {
+                            "个性档案"
+                        }),
+                    );
                     views::sync(w, CANCEL, self.effect.is_some(), None);
                     views::sync(w, NEXT, pets > 1, None);
                     views::sync(w, PACK, pets > 0, Some(pack_label));
+                }
+                Page::House => {
+                    views::sync(w, NEXT, pets > 1, None);
                 }
                 Page::Bag => {
                     views::sync(w, PACK, pets > 0, Some(pack_label));
@@ -2254,7 +2678,21 @@ impl App {
                         ),
                         (SILENT, format!("静音|{}", on(settings.silent))),
                         (WEATHER, format!("虚拟天气|{}", on(settings.weather))),
+                        (TOPMOST, format!("桌宠置顶|{}", on(settings.topmost))),
+                        (APPROACH, format!("靠近鼠标|{}", on(settings.approach))),
+                        (BUBBLES, format!("表情气泡|{}", on(settings.bubbles))),
                         (PAUSE, format!("暂停动画|{}", on(settings.paused))),
+                        (
+                            SOAP,
+                            format!(
+                                "洗浴用品|{}",
+                                if settings.herbal {
+                                    "草本皂 · 舒缓"
+                                } else {
+                                    "泡泡皂 · 清洁"
+                                }
+                            ),
+                        ),
                         (BACKUP, "导出备份|导出".to_owned()),
                     ] {
                         views::sync(w, id, true, Some(&label));
@@ -2340,10 +2778,16 @@ impl App {
             {
                 animal.journey_started = None;
             }
-            if hide || away && animal.journey_started.is_none() {
+            if hide
+                || (pet.activity == Activity::Home
+                    && !away
+                    && self.effect.as_ref().is_none_or(|e| e.id() != pet.id))
+                || away && animal.journey_started.is_none()
+            {
                 if animal.visible {
                     animal.layer.show(false)?;
                     animal.visible = false;
+                    animal.bubble = None;
                     animal.explorer.interrupt(now);
                 }
                 continue;
@@ -2377,6 +2821,12 @@ impl App {
                         arrived: Some(_), ..
                     }),
                 ) => Pose::Eat,
+                (
+                    _,
+                    Some(Effect::Feeding {
+                        placement: Some(_), ..
+                    }),
+                ) => Pose::Idle,
                 (_, Some(Effect::Feeding { .. })) => Pose::Walk,
                 (_, Some(Effect::Bath { .. })) => Pose::Idle,
                 (None, None) if matches!(pet.activity, Activity::Walk | Activity::Idle) => {
@@ -2392,6 +2842,17 @@ impl App {
                 pose = Pose::Idle;
             }
             let mut drawn_foot = animal.foot;
+            if pet.activity == Activity::Play
+                && effect.is_none()
+                && !settings.paused
+                && dragging.is_none()
+                && self.shortcuts.as_ref().is_none_or(|h| h.pet != pet.id)
+            {
+                drawn_foot.1 -= (8.
+                    * (now.saturating_duration_since(self.started).as_secs_f64() * 6.)
+                        .sin()
+                        .abs()) as i32;
+            }
             if let Some(start) = animal.journey_started {
                 let t = (now.saturating_duration_since(start).as_secs_f32() / 1.4).clamp(0.0, 1.0);
                 let side = if animal.foot.0 > area.work.right - 130 {
@@ -2415,6 +2876,10 @@ impl App {
                 settings.scale
             };
             let bath_tick = match effect {
+                Some(Effect::Bath {
+                    manual: Some(scrub),
+                    ..
+                }) => Some(scrub.step(now, scale).0),
                 Some(Effect::Bath { done, .. }) => {
                     Some(bath::tick(done.saturating_duration_since(now)))
                 }
@@ -2427,6 +2892,15 @@ impl App {
                 animal.direction
             };
             let appearance_changed = animal.appearance != appearance;
+            if appearance_changed
+                && !animal.appearance.is_empty()
+                && appearance == pet.species
+                && pet.species != DITTO
+                && world.dex.get(appearance).is_some_and(|d| d.evolved)
+            {
+                animal.evolution_until = Some(now + Duration::from_millis(1800));
+                animal.feedback = now + Duration::from_millis(1400);
+            }
             let change = animal.pose != pose
                 || appearance_changed
                 || animal.size != scale
@@ -2450,7 +2924,17 @@ impl App {
                 }
                 let frame = assets.frame(pose, direction, animal.frame);
                 let point = frame.position(drawn_foot, scale, work);
-                let bathing = bath_tick.map(|tick| bath::render(frame, tick));
+                let bathing = bath_tick.map(|tick| {
+                    let mut result = bath::render(frame, tick, settings.herbal);
+                    if let Some(Effect::Bath {
+                        manual: Some(scrub),
+                        ..
+                    }) = effect
+                    {
+                        scrub.decorate(&mut result, scale, tick);
+                    }
+                    result
+                });
                 let point = bath::window_origin(point, scale, bathing.is_some());
                 let drawn = bathing.as_ref().unwrap_or(frame);
                 let pixels = drawn.draw(scale, lit == 1);
@@ -2463,7 +2947,13 @@ impl App {
                 self.draws += 1;
                 animal.top_left = point;
                 if frame_due || animal.pose != pose || appearance_changed || !animal.visible {
-                    animal.next_frame = now + Duration::from_millis(u64::from(frame.millis));
+                    let speed = if pose == Pose::Walk && animal.explorer.running() {
+                        2
+                    } else {
+                        1
+                    };
+                    animal.next_frame =
+                        now + Duration::from_millis(u64::from(frame.millis) / speed);
                 }
                 animal.pose = pose;
                 animal.size = scale;
@@ -2488,6 +2978,49 @@ impl App {
                 (right - left) * scale,
                 (bottom - top) * scale,
             );
+            use icons::Icon;
+            let reaction = match effect {
+                Some(Effect::Bath {
+                    manual: Some(scrub),
+                    ..
+                }) => Some((Icon::Bath, scrub.step(now, scale).1)),
+                Some(Effect::Feeding {
+                    placement: Some(_), ..
+                }) => Some((Icon::Bowl, "拖动食物")),
+                Some(_) => None,
+                None if !settings.bubbles
+                    || settings.paused
+                    || self.smoke.is_some()
+                    || dragging.is_some()
+                    || self.shortcuts.as_ref().is_some_and(|h| h.pet == pet.id) =>
+                {
+                    None
+                }
+                None if animal.journey_started.is_some() => {
+                    Some((Icon::Pack, if away { "出发啦" } else { "回来啦" }))
+                }
+                None if animal.evolution_until.is_some_and(|until| now < until) => {
+                    Some((Icon::Star, "进化啦"))
+                }
+                None if now < animal.feedback => Some((Icon::Heart, pet.mood())),
+                None if animal.explorer.following() => Some((Icon::Heart, "来看看你")),
+                None => match pet.activity {
+                    Activity::Groom => Some((Icon::Star, "梳理毛发")),
+                    Activity::Drink => Some((Icon::Bath, "喝口水")),
+                    Activity::Play => Some((
+                        Icon::Toy,
+                        if pet.memory.partner.is_some() {
+                            "接球！"
+                        } else {
+                            "玩一会儿"
+                        },
+                    )),
+                    Activity::Rest => Some((Icon::Bed, "歇一歇")),
+                    _ => None,
+                },
+            };
+            animal.show_reaction(reaction, area, settings.topmost)?;
+            animal.layer.set_topmost(settings.topmost)?;
             if !animal.visible {
                 animal.layer.show(true)?;
                 animal.visible = true;
@@ -2505,6 +3038,9 @@ impl App {
                 self.effect = None;
                 self.session.notice = "宠物隐藏后，当前照顾已取消。".into();
             }
+        }
+        if let Some(Effect::Feeding { food, .. }) = &self.effect {
+            food.set_topmost(settings.topmost)?;
         }
         let show_mess = self.smoke.is_none() && self.animals.values().any(|a| a.visible);
         self.mess
@@ -2537,10 +3073,27 @@ impl App {
                 }
             }
         }
-        Ok(())
+        for layer in self.mess.values() {
+            layer.set_topmost(settings.topmost)?;
+        }
+        self.sync_balls(now)
     }
 
     fn motion(&mut self, now: Instant) -> io::Result<()> {
+        if matches!(
+            self.effect,
+            Some(Effect::Feeding {
+                placement: Some(_),
+                ..
+            })
+        ) {
+            self.position_food(
+                now,
+                cursor_position(),
+                unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0,
+                unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE)) } < 0,
+            )?;
+        }
         if self.moving && unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE)) } < 0 {
             self.finish_drag(true)?;
         }
@@ -2568,6 +3121,16 @@ impl App {
             self.edges = explore::visible_edges();
             self.refresh_edges = now + Duration::from_millis(300);
         }
+        self.move_companions();
+        let owner = if self.session.settings.approach
+            && !self.session.settings.paused
+            && self.smoke.is_none()
+            && self.animals.values().any(|a| a.visible)
+        {
+            Some(cursor_position())
+        } else {
+            None
+        };
         for (id, animal) in &mut self.animals {
             if self.shortcuts.as_ref().is_some_and(|h| h.pet == *id)
                 || self.drag.as_ref().is_some_and(|d| d.id == *id)
@@ -2600,22 +3163,28 @@ impl App {
                         continue;
                     }
                     let pet = self.session.world.pet(*id).map_err(io::Error::other)?;
-                    if matches!(pet.activity, Activity::Sleep | Activity::Wake) {
+                    if !matches!(pet.activity, Activity::Idle | Activity::Walk) {
                         animal.explorer.interrupt(now);
                         continue;
                     }
                     let before = animal.foot;
                     let was_exploring = animal.explorer.seeking();
-                    animal.foot = animal.explorer.step(
-                        now,
-                        before,
+                    let energetic = pet.stats.energy > 55.
+                        && pet.stats.health >= 50.
+                        && pet.stats.satiety > 30.;
+                    let outing = explore::Outing {
                         area,
-                        animal.home,
-                        self.session.settings.range,
-                        pet.curiosity(),
-                        pet.activity == Activity::Walk,
-                        &self.edges,
-                    );
+                        home: animal.home,
+                        range: self.session.settings.range,
+                        curiosity: ((u16::from(pet.curiosity()) + u16::from(pet.courage())) / 2)
+                            as u8,
+                        walking: pet.activity == Activity::Walk,
+                        edges: &self.edges,
+                        owner,
+                        sociability: pet.attachment(),
+                        vigor: if energetic { pet.active } else { 0 },
+                    };
+                    animal.foot = animal.explorer.step(now, before, outing);
                     if was_exploring
                         && animal.explorer.arrived()
                         && self.session.world.can_forage(&self.session.content)
@@ -2650,8 +3219,12 @@ impl App {
                 Some(Effect::Feeding {
                     target,
                     arrived: None,
+                    placement: None,
                     ..
-                }) => *target - animal.foot.0,
+                }) => {
+                    animal.foot.1 += (target.1 - animal.foot.1).clamp(-4, 4);
+                    target.0 - animal.foot.0
+                }
                 Some(_) => 0,
                 None if self.smoke == Some(Smoke::Walk) => {
                     let range = match self.session.settings.range {
@@ -2954,6 +3527,94 @@ mod tests {
         app.session.settings.hide_fullscreen = false;
         let t = Instant::now();
         app.sync_animals(t)?;
+        app.command(TOPMOST)?;
+        app.sync_animals(t)?;
+        let style = unsafe { GetWindowLongPtrW(app.animals[&id].layer.hwnd, GWL_EXSTYLE) };
+        assert_eq!(style as u32 & WS_EX_TOPMOST, 0);
+        app.command(TOPMOST)?;
+        app.command(HOME)?;
+        app.sync_animals(t)?;
+        assert!(!app.animals[&id].visible);
+        app.command(HOME)?;
+        app.sync_animals(t)?;
+        assert!(app.animals[&id].visible);
+        app.command(STATUS)?;
+        app.command(PROFILE)?;
+        assert!(app.show_traits);
+        app.command(PROFILE)?;
+        let foot = app.animals[&id].foot;
+        app.session.settings.range = 80;
+        app.care_for(id, Care::Feed(Food::Berry), CareOrigin::Place)
+            .unwrap();
+        let Some(Effect::Feeding { food, .. }) = &app.effect else {
+            panic!("food")
+        };
+        app.input_pet(food.hwnd, WM_LBUTTONDOWN, 0)?;
+        app.position_food(t, (foot.0 - 120, foot.1 - 90), false, false)?;
+        assert!(app.effect.is_none());
+        assert_eq!(app.session.world.quantity("berry"), 3);
+        app.session.settings.range = 0;
+        app.care_for(id, Care::Feed(Food::Berry), CareOrigin::Place)
+            .unwrap();
+        let Some(Effect::Feeding { food, .. }) = &app.effect else {
+            panic!("food")
+        };
+        app.input_pet(food.hwnd, WM_LBUTTONDOWN, 0)?;
+        let foot = app.animals[&id].foot;
+        app.position_food(t, (foot.0 + 25, foot.1 - 110), true, false)?;
+        app.advance_effect(t)?;
+        assert!(matches!(
+            app.effect,
+            Some(Effect::Feeding {
+                arrived: None,
+                placement: Some(_),
+                ..
+            })
+        ));
+        app.position_food(t, (foot.0 + 25, foot.1 - 110), false, false)?;
+        for _ in 0..30 {
+            app.motion(t)?;
+            app.advance_effect(t)?;
+        }
+        assert!(matches!(
+            app.effect,
+            Some(Effect::Feeding {
+                arrived: Some(_),
+                ..
+            })
+        ));
+        app.command(CANCEL)?;
+        assert_eq!(app.session.world.quantity("berry"), 3);
+        app.command(SCRUB)?;
+        let before = app.session.world.pet(id).unwrap().stats.cleanliness;
+        app.sync_animals(t)?;
+        assert!(app.animals[&id].bubble.is_some());
+        app.advance_effect(t + Duration::from_secs(65))?;
+        assert!(app.effect.is_none());
+        assert_eq!(app.session.world.pet(id).unwrap().stats.cleanliness, before);
+        app.command(SOAP)?;
+        app.command(SCRUB)?;
+        assert!(app.issue(SOAP).is_err());
+        let scale = app.animals[&id].size;
+        let Some(Effect::Bath {
+            manual: Some(scrub),
+            ..
+        }) = &mut app.effect
+        else {
+            panic!("manual bath")
+        };
+        for i in 0..12 {
+            scrub.touch(Some(((i % 2) * scale * 16, 0)), scale * 8, scale, t);
+        }
+        assert!(!scrub.complete(scale));
+        let dry = t + Duration::from_secs(2);
+        for i in 0..6 {
+            scrub.touch(Some(((i % 2) * scale * 16, 0)), scale * 8, scale, dry);
+        }
+        app.advance_effect(dry)?;
+        assert!(app.effect.is_none());
+        assert!(app.session.world.pet(id).unwrap().stats.cleanliness > before);
+        assert!(app.session.world.pet(id).unwrap().response.contains("草木"));
         app.session.world.inventory.clear();
         app.meal_menu(true, |_, items| {
             assert!(items.iter().all(|(_, s)| !s.contains("指定路线")));
@@ -3059,6 +3720,23 @@ mod tests {
             .any(|e| e.pet == a && e.text.contains("团团")));
         app.greet_neighbors(now).map_err(io::Error::other)?;
         assert_eq!(app.session.world.closest_friend(b), Some(("阿叶", 1)));
+        app.session.settings.hide_fullscreen = false;
+        app.session
+            .world
+            .together(a, b, Together::Play, &app.session.content)
+            .map_err(io::Error::other)?;
+        app.animals.get_mut(&b).unwrap().foot = (foot.0 - 360, foot.1 - 120);
+        for _ in 0..50 {
+            app.motion(now)?;
+        }
+        app.sync_animals(now)?;
+        assert_eq!(app.animals[&a].foot.1, app.animals[&b].foot.1);
+        assert_eq!(app.balls.len(), 1);
+        let style = unsafe { GetWindowLongPtrW(app.balls[&a].hwnd, GWL_EXSTYLE) };
+        assert_ne!(style as u32 & WS_EX_TRANSPARENT, 0);
+        app.session.settings.focus = true;
+        app.sync_animals(now)?;
+        assert!(app.balls.is_empty());
         drop(app);
         let replay = Session::open(Store::open(&temp.0)?)?;
         assert!(!replay.world.ready_to_greet(a));
@@ -3261,7 +3939,11 @@ pub(crate) fn run(root: &Path, smoke: Option<(Smoke, u64)>) -> io::Result<()> {
             || smoke.is_none()
                 && !app.session.settings.paused
                 && app.animals.iter().any(|(id, sprite)| {
-                    sprite.visible && sprite.journey_started.is_some()
+                    sprite.visible
+                        && (sprite.journey_started.is_some()
+                            || app.session.world.pet(*id).is_ok_and(|p| {
+                                matches!(p.activity, Activity::Play | Activity::Rest)
+                            }))
                         || sprite.visible
                             && !app.hovering(*id)
                             && sprite.explorer.animating()
@@ -3415,6 +4097,7 @@ pub(crate) fn preview(out: &Path) -> io::Result<()> {
         let mut app = App::start(controller, session, Some(Smoke::Static), &eevee_dir)?;
         let pages = [
             (STATUS, "1-status"),
+            (PROFILE, "1-profile"),
             (HOUSE, "2-house"),
             (BAG, "3-bag"),
             (JOURNAL, "4-journal"),

@@ -17,6 +17,10 @@ const MAX_SAVE: u64 = 16 * 1024 * 1024;
 pub(crate) struct Settings {
     pub scale: i32,
     pub range: i32,
+    pub topmost: bool,
+    pub approach: bool,
+    pub bubbles: bool,
+    pub herbal: bool,
     pub hide_fullscreen: bool,
     pub hidden: bool,
     pub focus: bool,
@@ -35,6 +39,10 @@ impl Default for Settings {
         Self {
             scale: 3,
             range: 0,
+            topmost: true,
+            approach: true,
+            bubbles: true,
+            herbal: false,
             hide_fullscreen: true,
             hidden: false,
             focus: false,
@@ -251,6 +259,28 @@ fn decode(bytes: &[u8]) -> io::Result<World> {
                 .count() as u32;
         }
     }
+    if ver < 7 {
+        for pet in &mut world.pets {
+            for e in world.diary.iter().filter(|e| e.pet == pet.id) {
+                if crate::travel::Route::all().any(|r| {
+                    let d = r.data();
+                    d.sunny
+                        .iter()
+                        .chain(&d.rain)
+                        .any(|event| event.note == e.kind)
+                }) && world.trip.as_ref().is_none_or(|t| e.at < t.departed)
+                {
+                    pet.memory.encounters.insert(e.kind.clone());
+                }
+                if e.kind == "trip" {
+                    if let Some(route) = crate::travel::Route::all().find(|r| r.name() == e.place) {
+                        let count = pet.memory.visits.entry(route).or_default();
+                        *count = count.saturating_add(1);
+                    }
+                }
+            }
+        }
+    }
     if ver < 6 {
         for key in world
             .inventory
@@ -324,6 +354,15 @@ fn validate(w: &World) -> io::Result<()> {
             || p.name.chars().any(char::is_control)
             || !time(p.until)
             || !time(p.last_pet)
+            || p.memory.trust > 100
+            || [
+                p.memory.last_care,
+                p.memory.last_drink,
+                p.memory.last_social,
+                p.memory.next_routine,
+            ]
+            .into_iter()
+            .any(|at| !time(at))
     }) {
         return Err(invalid("存档中的宠物资料不合法"));
     }

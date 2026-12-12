@@ -10,6 +10,8 @@ pub(crate) struct Species {
     pub sociability: u8,
     pub appetite: u8,
     pub evolution: Option<Evolution>,
+    #[serde(default)]
+    pub rare: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -17,6 +19,11 @@ pub(crate) struct Evolution {
     pub into: String,
     pub experience: u32,
     pub bond: u8,
+    #[serde(default)]
+    pub journeys: u32,
+    pub route: Option<crate::travel::Route>,
+    pub encounter: Option<String>,
+    pub hours: Option<[u8; 2]>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -141,7 +148,19 @@ impl Content {
                     let mut seen = vec![id];
                     let mut next = species.evolution.as_ref();
                     while let Some(rule) = next {
-                        if rule.experience == 0 || rule.bond > 100 || seen.contains(&&rule.into) {
+                        let bad_time = rule.hours.is_some_and(|[a, b]| a > 23 || b > 23 || a == b);
+                        let bad_event = rule.encounter.as_ref().is_some_and(|key| {
+                            !crate::travel::Route::all().any(|r| {
+                                let d = r.data();
+                                d.sunny.iter().chain(&d.rain).any(|e| &e.note == key)
+                            })
+                        });
+                        if bad_time
+                            || bad_event
+                            || rule.experience == 0
+                            || rule.bond > 100
+                            || seen.contains(&&rule.into)
+                        {
                             return Err(format!("物种 {id} 的进化条件无效或含循环").into());
                         }
                         seen.push(&rule.into);
