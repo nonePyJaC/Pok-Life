@@ -1,5 +1,6 @@
 use crate::game::Food;
 mod explore;
+mod goods;
 mod icons;
 mod paint;
 mod views;
@@ -309,6 +310,9 @@ const BAG: usize = 135;
 const THEME: usize = 136;
 const DECORATE: usize = 137;
 const KITCHEN: usize = 138;
+const MARKET: usize = 139;
+const ITEMS: usize = 142;
+const RECEIPTS: usize = 143;
 
 struct Panel {
     window: Window,
@@ -1081,6 +1085,9 @@ impl App {
                 }
             }
             KITCHEN => self.meal_menu(false, menu)?,
+            MARKET => self.market_menu(menu)?,
+            ITEMS => self.item_menu(menu)?,
+            RECEIPTS => self.return_menu(menu)?,
             EXIT => self.quit = true,
             HIDE => self
                 .session
@@ -1995,6 +2002,8 @@ impl App {
                         note: item.note.clone(),
                         tag: if world.packed.as_ref() == Some(key) {
                             "在行囊里".into()
+                        } else if world.protected.contains(key) {
+                            "已收藏".into()
                         } else if world.display_case.as_ref() == Some(key) {
                             "展示中".into()
                         } else {
@@ -2009,8 +2018,8 @@ impl App {
                 head.kicker = format!("{region} · 背包");
                 head.title = "背包".into();
                 head.line = format!(
-                    "树果 {} · 纪念品 {souvenirs} 件 · 第 {}/{} 页",
-                    world.quantity("berry"),
+                    "零钱 {} 枚 · 纪念品 {souvenirs} 件 · 第 {}/{} 页",
+                    world.coins,
                     index + 1,
                     pages
                 );
@@ -2932,6 +2941,36 @@ mod tests {
         app.session.advance(back, true, 30, None)?;
         app.sync_animals(t + Duration::from_secs(3))?;
         assert!(app.animals[&id].visible);
+        app.session.world.inventory.insert("shell".into(), 2);
+        for labels in [
+            ["卖潮线扇贝", "取消"],
+            ["卖潮线扇贝", "确认售出潮线扇贝 ×2"],
+            ["买草地种子", "确认买入草地种子 ×1"],
+        ] {
+            let mut labels = labels.into_iter();
+            app.market_menu(|_, rows| {
+                let label = labels.next().unwrap();
+                if label == "取消" {
+                    return 0;
+                }
+                rows.iter()
+                    .find(|(id, text)| *id > 0 && text.starts_with(label))
+                    .unwrap()
+                    .0
+            })
+            .map_err(io::Error::other)?;
+        }
+        assert_eq!(app.session.world.coins, 11);
+        let mut labels = ["草地种子", "保留一件作收藏"].into_iter();
+        app.item_menu(|_, rows| {
+            let label = labels.next().unwrap();
+            rows.iter()
+                .find(|(id, s)| *id > 0 && s.starts_with(label))
+                .unwrap()
+                .0
+        })
+        .map_err(io::Error::other)?;
+        assert!(app.session.world.protected.contains("seed"));
         let arrived = app.animals[&id].top_left;
         app.sync_animals(t + Duration::from_millis(4150))?;
         assert_ne!(app.animals[&id].top_left, arrived);

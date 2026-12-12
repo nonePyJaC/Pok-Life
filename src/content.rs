@@ -25,6 +25,12 @@ pub(crate) struct Item {
     pub meal: Option<u8>,
     pub travel: bool,
     #[serde(default)]
+    pub growth: u32,
+    pub stone: Option<Evolution>,
+    pub sell: u32,
+    pub buy: Option<u32>,
+    pub rarity: String,
+    #[serde(default)]
     pub wildlife_bias: u8,
     #[serde(default)]
     pub duration_bonus: u8,
@@ -160,6 +166,41 @@ impl Content {
     /// Items the player can put on the house shelf, in display order.
     pub fn souvenirs(&self) -> impl Iterator<Item = (&String, &Item)> {
         self.items.iter().filter(|(_, item)| item.souvenir)
+    }
+
+    pub fn loot_label(&self, key: &str, count: u32) -> String {
+        let Some(item) = self.items.get(key) else {
+            return format!("{key} ×{count}");
+        };
+        let mut uses = Vec::new();
+        if item.meal.is_some() {
+            uses.push("喂食");
+        }
+        if item.travel {
+            uses.push("装包");
+        }
+        if self
+            .recipes
+            .values()
+            .any(|r| r.ingredients.contains_key(key))
+        {
+            uses.push("制作");
+        }
+        if item.souvenir {
+            uses.push("展示");
+        }
+        if item.sell > 0 {
+            uses.push("出售");
+        }
+        if item.stone.is_some() || item.growth > 0 {
+            uses.push("成长");
+        }
+        format!(
+            "{} ×{count} · {} · {}",
+            item.name,
+            item.rarity,
+            uses.join("、")
+        )
     }
 
     pub fn entry(&self, key: &str, name: &str, place: &str, at: i64) -> String {

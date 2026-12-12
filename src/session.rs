@@ -71,6 +71,14 @@ impl Session {
             .keys()
             .filter(|id| match id.as_str() {
                 "bloom" => false,
+                key if self
+                    .content
+                    .items
+                    .values()
+                    .any(|item| item.stone.as_ref().is_some_and(|e| e.into == key)) =>
+                {
+                    false
+                }
                 EEVEE => eevee_ready,
                 DITTO => !first_adoption,
                 _ => true,

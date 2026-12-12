@@ -10,7 +10,7 @@ const MAX_PETS: usize = 8;
 const MAX_MESS: usize = 5;
 #[cfg(any(windows, test))]
 const MAX_NOTES: usize = 400;
-pub(crate) const SAVE_VERSION: u32 = 5;
+pub(crate) const SAVE_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub(crate) enum Activity {
@@ -135,6 +135,8 @@ pub(crate) struct Entry {
     pub count: u32,
     pub important: bool,
     pub postcard: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,12 +213,30 @@ pub(crate) struct Dex {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Discovery {
+    pub place: String,
+    pub at: Option<i64>,
+}
+
+#[derive(Copy, Clone)]
+pub(crate) enum Trade {
+    Buy,
+    Sell,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct World {
     pub schema_version: u32,
     pub pets: Vec<Pet>,
     pub cursor: i64,
     pub serial: u64,
     pub inventory: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub coins: u32,
+    #[serde(default)]
+    pub protected: BTreeSet<String>,
+    #[serde(default)]
+    pub discoveries: BTreeMap<String, Discovery>,
     pub mess: Vec<u64>,
     pub environmental_cleanliness: u8,
     pub packed: Option<String>,
@@ -275,6 +295,9 @@ impl World {
             cursor: now,
             serial: 0,
             inventory: BTreeMap::new(),
+            coins: 0,
+            protected: BTreeSet::new(),
+            discoveries: BTreeMap::new(),
             mess: Vec::new(),
             environmental_cleanliness: 100,
             packed: None,
@@ -317,7 +340,7 @@ impl World {
         }
         let species_data = content.species.get(species).ok_or("找不到物种配置。")?;
         if self.pets.is_empty() {
-            self.inventory.insert("berry".into(), 3);
+            self.receive("berry", 3, "领养礼物", self.cursor);
         }
         let id = self.id();
         let seed = mix(id ^ self.cursor as u64);
@@ -484,18 +507,87 @@ impl World {
             .and_then(|s| s.evolution.as_ref())
         {
             if pet.experience >= rule.experience && pet.bond >= rule.bond {
-                pet.species.clone_from(&rule.into);
-                let target = &content.species[&rule.into].name;
-                pet.response = format!("成长为了{target}！");
-                let dex = self.dex.entry(rule.into.clone()).or_insert(Dex {
-                    first_seen: self.cursor,
-                    place: "进化".into(),
-                    ..Dex::default()
-                });
-                dex.evolved = true;
-                self.record(content, id, "evolve", target, true, None, self.cursor);
+                self.change_form(id, &rule.into, content);
             }
         }
+    }
+
+    fn change_form(&mut self, id: u64, into: &str, content: &Content) {
+        let pet = self.pets.iter_mut().find(|p| p.id == id).unwrap();
+        let target = &content.species[into].name;
+        pet.species = into.into();
+        pet.response = format!("成长为了{target}！");
+        self.dex
+            .entry(into.into())
+            .or_insert(Dex {
+                first_seen: self.cursor,
+                place: "进化".into(),
+                ..Dex::default()
+            })
+            .evolved = true;
+        self.record(content, id, "evolve", target, true, None, self.cursor);
+    }
+
+    pub fn grow_with(&mut self, id: u64, key: &str, content: &Content) -> Result<String, String> {
+        let pet = self.pet(id)?;
+        let name = pet.name.clone();
+        if self.away(id) || pet.activity == Activity::Sleep {
+            return Err(format!("等{name}回家、醒来后再用吧。"));
+        }
+        if self.available(key) == 0 {
+            return Err("没有可用的成长物品，先检查库存和收藏保护。".into());
+        }
+        let item = content.items.get(key).ok_or("找不到物品。")?;
+        let message = if let Some(rule) = &item.stone {
+            if pet.species != "eevee" {
+                return Err("这块进化石需要交给伊布。".into());
+            }
+            if pet.experience < rule.experience || pet.bond < rule.bond {
+                return Err(format!(
+                    "成长 {}/{}，亲密 {}/{}，再陪伴一段时间吧。",
+                    pet.experience, rule.experience, pet.bond, rule.bond
+                ));
+            }
+            let target = content
+                .species
+                .get(&rule.into)
+                .ok_or("请先安装对应伊布进化形态的本地资源包。")?;
+            self.change_form(id, &rule.into, content);
+            format!("{name}用{}进化成了{}。", item.name, target.name)
+        } else {
+            if item.growth == 0 {
+                return Err("这件物品不能用于成长。".into());
+            }
+            let before: Vec<_> = Route::all().filter(|r| r.accessible(pet)).collect();
+            let experience = pet
+                .experience
+                .checked_add(item.growth)
+                .ok_or("成长值已到上限。")?;
+            self.pets
+                .iter_mut()
+                .find(|p| p.id == id)
+                .unwrap()
+                .experience = experience;
+            self.record(content, id, "grow", &item.name, false, None, self.cursor);
+            self.evolve(id, content);
+            let unlocked: Vec<_> = Route::all()
+                .filter(|r| r.accessible(self.pet(id).unwrap()) && !before.contains(r))
+                .collect();
+            for route in unlocked {
+                self.record(
+                    content,
+                    id,
+                    "map_discovery",
+                    &route.data().region,
+                    true,
+                    None,
+                    self.cursor,
+                );
+            }
+            format!("{name}用了{}，成长 +{}。", item.name, item.growth)
+        };
+        *self.inventory.get_mut(key).unwrap() -= 1;
+        Ok(message)
     }
 
     pub fn quantity(&self, key: &str) -> u32 {
@@ -585,7 +677,7 @@ impl World {
     pub fn forage(&mut self, id: u64, content: &Content) -> Result<(), String> {
         self.pet(id)?;
         if self.can_forage(content) {
-            self.inventory.insert("berry".into(), 1);
+            self.receive("berry", 1, "桌面拾取", self.cursor);
             self.last_forage = Some(self.cursor);
             self.record(content, id, "forage", "桌面", false, None, self.cursor);
         }
@@ -593,8 +685,75 @@ impl World {
     }
 
     pub fn available(&self, key: &str) -> u32 {
-        self.quantity(key)
-            .saturating_sub(u32::from(self.display_case.as_deref() == Some(key)))
+        self.quantity(key).saturating_sub(u32::from(
+            self.protected.contains(key) || self.display_case.as_deref() == Some(key),
+        ))
+    }
+
+    fn receive(&mut self, key: &str, count: u32, place: &str, at: i64) {
+        *self.inventory.entry(key.into()).or_default() += count;
+        self.discoveries
+            .entry(key.into())
+            .or_insert_with(|| Discovery {
+                place: place.into(),
+                at: Some(at),
+            });
+    }
+
+    pub fn protect(&mut self, key: &str, content: &Content) -> Result<String, String> {
+        let item = content.items.get(key).ok_or("找不到物品。")?;
+        if self.protected.remove(key) {
+            return Ok(format!("已解除{}的收藏保护。", item.name));
+        }
+        if self.quantity(key) == 0 {
+            return Err("背包里没有可保留的实物。".into());
+        }
+        self.protected.insert(key.into());
+        Ok(format!("已留下一件{}作为收藏。", item.name))
+    }
+
+    pub fn trade(
+        &mut self,
+        side: Trade,
+        key: &str,
+        count: u32,
+        content: &Content,
+    ) -> Result<String, String> {
+        let item = content.items.get(key).ok_or("找不到物品。")?;
+        if count == 0 {
+            return Err("请选择交易数量。".into());
+        }
+        match side {
+            Trade::Sell => {
+                if item.sell == 0 {
+                    return Err("收购摊不收这件物品。".into());
+                }
+                if count > self.available(key) {
+                    return Err("可出售的数量不足；展示或收藏的一件会留下。".into());
+                }
+                let total = item.sell.checked_mul(count).ok_or("交易数量过大。")?;
+                let coins = self.coins.checked_add(total).ok_or("余额已到上限。")?;
+                *self.inventory.get_mut(key).unwrap() -= count;
+                self.coins = coins;
+                Ok(format!("售出{} ×{count}，收入 {total} 枚。", item.name))
+            }
+            Trade::Buy => {
+                let price = item.buy.ok_or("摊位没有这种商品。")?;
+                let total = price.checked_mul(count).ok_or("交易数量过大。")?;
+                if self.coins < total {
+                    return Err(format!("还差 {} 枚。", total - self.coins));
+                }
+                let room = 1_000_000u32
+                    .saturating_sub(self.quantity(key))
+                    .saturating_sub(u32::from(self.packed.as_deref() == Some(key)));
+                if count > room {
+                    return Err("背包空间不足。".into());
+                }
+                self.receive(key, count, "食材摊", self.cursor);
+                self.coins -= total;
+                Ok(format!("买入{} ×{count}，花费 {total} 枚。", item.name))
+            }
+        }
     }
 
     pub fn cook(&mut self, dish: &str, content: &Content) -> Result<(), String> {
@@ -617,7 +776,7 @@ impl World {
                 *self.inventory.get_mut(key).expect("verified ingredients") -= count;
             }
         }
-        *self.inventory.entry(dish.into()).or_default() += 1;
+        self.receive(dish, 1, "小屋厨房", self.cursor);
         Ok(())
     }
 
@@ -709,8 +868,25 @@ impl World {
             .as_ref()
             .and_then(|key| owned.iter().position(|item| item == key))
             .map_or(0, |i| (i + 1) % owned.len());
-        let name = content.items[&owned[next]].name.clone();
-        self.display_case = Some(owned[next].clone());
+        self.set_display(Some(&owned[next]), pet, content)
+    }
+
+    pub fn set_display(
+        &mut self,
+        key: Option<&str>,
+        pet: Option<u64>,
+        content: &Content,
+    ) -> Result<String, String> {
+        let Some(key) = key else {
+            self.display_case = None;
+            return Ok("已将纪念品从展示柜取下。".into());
+        };
+        let item = content.items.get(key).ok_or("找不到纪念品。")?;
+        if !item.souvenir || self.quantity(key) == 0 {
+            return Err("背包里没有这件纪念品。".into());
+        }
+        let name = item.name.clone();
+        self.display_case = Some(key.into());
         if let Some(id) = pet.filter(|id| self.pet(*id).is_ok() && !self.away(*id)) {
             self.record(content, id, "memory", &name, false, None, self.cursor);
         }
@@ -943,8 +1119,8 @@ impl World {
             .map_or(reward, |item| item.name.as_str());
         let first_visit = !self.visited.contains(&trip.destination);
         self.visited.insert(trip.destination);
-        *self.inventory.entry(reward.into()).or_default() += 1;
-        *self.inventory.entry("berry".into()).or_default() += 1;
+        self.receive(reward, 1, trip.destination.name(), trip.returns);
+        self.receive("berry", 1, trip.destination.name(), trip.returns);
         for id in &trip.party {
             let Ok(pet) = self.pet(*id) else { continue };
             let d = trip.destination.data();
@@ -972,6 +1148,28 @@ impl World {
                 text.push_str(" 今天有朋友同行。");
             }
             text.push_str(&format!("\n带回：{keepsakes}。"));
+            let encounter = content.entry(
+                &trip.encounter().note,
+                &pet.name,
+                trip.destination.name(),
+                trip.checkpoint(1),
+            );
+            let mut receipt = format!(
+                "{} · {} · {}分钟\n{}",
+                d.region,
+                trip.destination.name(),
+                minutes,
+                encounter
+            );
+            if reward == "berry" {
+                receipt.push_str(&format!("\n{}", content.loot_label("berry", 2)));
+            } else {
+                receipt.push_str(&format!(
+                    "\n{}\n{}",
+                    content.loot_label(reward, 1),
+                    content.loot_label("berry", 1)
+                ));
+            }
             self.record(
                 content,
                 *id,
@@ -981,6 +1179,7 @@ impl World {
                 Some(text),
                 trip.returns,
             );
+            self.diary.last_mut().expect("recorded return").receipt = Some(receipt);
             let pet = self.pets.iter_mut().find(|p| p.id == *id).unwrap();
             pet.stats.energy = (pet.stats.energy - 12.0).max(5.0);
             let before: Vec<_> = Route::all().filter(|r| r.accessible(pet)).collect();
@@ -1061,6 +1260,7 @@ impl World {
             count: 1,
             important,
             postcard,
+            receipt: None,
         });
         if self.diary.iter().filter(|e| !e.important).count() > 100 {
             if let Some(index) = self.diary.iter().position(|e| !e.important) {

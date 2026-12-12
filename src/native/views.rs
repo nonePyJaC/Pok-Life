@@ -101,22 +101,18 @@ pub(super) fn buttons(page: Page, tabs: bool) -> Vec<Button> {
             b(DECORATE, "布置挂饰", [491, 428, 93, 42], Tool, None),
         ],
         Page::Bag => vec![
-            b(
-                KITCHEN,
-                "备餐与喂食",
-                [16, 428, 124, 42],
-                Primary,
-                Some(Bowl),
-            ),
-            b(PACK, "准备行囊", [148, 428, 136, 42], Tool, Some(Pack)),
-            b(DISPLAY, "摆放纪念品", [292, 428, 146, 42], Tool, Some(Star)),
-            b(NEWER, "上一页", [446, 428, 64, 42], Plain, None),
-            b(OLDER, "下一页", [518, 428, 66, 42], Plain, None),
+            b(KITCHEN, "备餐喂食", [16, 428, 104, 42], Primary, Some(Bowl)),
+            b(PACK, "准备行囊", [126, 428, 110, 42], Tool, Some(Pack)),
+            b(ITEMS, "物品手册", [242, 428, 100, 42], Tool, None),
+            b(MARKET, "收购摊", [348, 428, 86, 42], Tool, None),
+            b(NEWER, "上一页", [440, 428, 69, 42], Plain, None),
+            b(OLDER, "下一页", [515, 428, 69, 42], Plain, None),
         ],
         Page::Journal => vec![
-            b(NEXT, "下一只宠物", grid3(0, 432, 36), Plain, Some(Swap)),
-            b(NEWER, "更新", grid3(1, 432, 36), Plain, Some(Left)),
-            b(OLDER, "更早", grid3(2, 432, 36), Plain, Some(Right)),
+            b(NEXT, "切换宠物", grid4(0, 432, 36), Plain, Some(Swap)),
+            b(RECEIPTS, "归来清单", grid4(1, 432, 36), Primary, Some(Pack)),
+            b(NEWER, "更新", grid4(2, 432, 36), Plain, Some(Left)),
+            b(OLDER, "更早", grid4(3, 432, 36), Plain, Some(Right)),
         ],
         Page::Dex => vec![
             b(ADOPT, "领养", grid3(0, 436, 36), Primary, Some(Plus)),
@@ -1211,6 +1207,7 @@ mod tests {
             Page::Adopt,
         ] {
             for b in buttons(page, true) {
+                assert!(![NAME_INPUT, ADOPT_LIST].contains(&(b.id as i32)), "{}", b.label);
                 let [x, y, w, h] = b.at;
                 assert!(
                     x >= 0 && y >= 0 && x + w <= WIDTH && y + h <= HEIGHT,

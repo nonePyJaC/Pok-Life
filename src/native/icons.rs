@@ -6,6 +6,8 @@ use super::paint::{rect, Paint};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Icon {
     Berry,
+    Bento,
+    Rice,
     Bowl,
     Bath,
     Broom,
@@ -58,6 +60,36 @@ fn glyph(icon: Icon) -> Glyph {
                 "..kkkkkk..",
             ],
             [0xe0605a, 0x6fae5a, 0],
+        ),
+        Bento => (
+            [
+                "..........",
+                ".kkkkkkkk.",
+                "kwwbwbaabk",
+                "kwbwwbbaak",
+                "kwwbwbaabk",
+                "kcccccccck",
+                "kaaccccaak",
+                "kaaaaaaaak",
+                ".kkkkkkkk.",
+                "..........",
+            ],
+            [0xba6048, 0x72934f, 0xe0ac70],
+        ),
+        Rice => (
+            [
+                "..........",
+                "....kk....",
+                "...kwwk...",
+                "..kwwawk..",
+                "..kwwwwk..",
+                ".kwwawwwk.",
+                ".kwwbbwwk.",
+                "kwwbbbbwwk",
+                "kccbbbbcck",
+                ".kkkkkkkk.",
+            ],
+            [0xb85866, 0x3d5f51, 0xddcfaa],
         ),
         Bowl => (
             [
@@ -486,6 +518,8 @@ fn glyph(icon: Icon) -> Glyph {
 pub(super) fn for_item(key: &str) -> Icon {
     match key {
         "berry" => Icon::Berry,
+        "bento" => Icon::Bento,
+        "berry_rice" => Icon::Rice,
         "bowl" | "kibble" => Icon::Bowl,
         "seed" => Icon::Seed,
         "pebble" => Icon::Pebble,
@@ -545,9 +579,9 @@ mod tests {
     fn every_icon_is_a_ten_by_ten_grid() {
         use Icon::*;
         for icon in [
-            Berry, Bowl, Bath, Broom, Bed, Toy, Plant, Pack, House, Book, Dex, Gear, Heart, Seed,
-            Pebble, Glass, Shell, Leaf, Ember, Bolt, Paper, Stamp, Postcard, Swap, Cancel, Plus,
-            Star, Left, Right,
+            Berry, Bento, Rice, Bowl, Bath, Broom, Bed, Toy, Plant, Pack, House, Book, Dex, Gear,
+            Heart, Seed, Pebble, Glass, Shell, Leaf, Ember, Bolt, Paper, Stamp, Postcard, Swap,
+            Cancel, Plus, Star, Left, Right,
         ] {
             let g = glyph(icon);
             assert!(

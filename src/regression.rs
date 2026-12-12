@@ -515,6 +515,7 @@ fn diary_groups_by_local_day_and_souvenirs_trigger_memories() {
             count: 1,
             important: true,
             postcard: None,
+            receipt: None,
         });
     }
     world.cycle_display(Some(id), &content).unwrap();
@@ -597,6 +598,11 @@ fn creek_journey_catches_up_offline_and_rewards_once() {
     assert!(notes.windows(2).all(|pair| pair[0].at < pair[1].at));
     assert!(notes[3].postcard.as_ref().unwrap().contains("林间浅溪"));
     assert_eq!(replay.quantity("river_glass"), 1);
+    let receipt = notes[3].receipt.as_deref().unwrap();
+    for part in ["林间浅溪", "玻璃石 ×1", "树果 ×1", "出售", "喂食"] {
+        assert!(receipt.contains(part));
+    }
+    assert_eq!(replay.discoveries["river_glass"].place, "林间浅溪");
     assert_eq!(replay.quantity("berry"), 3);
 
     let mut old = serde_json::to_value(&world).unwrap();
@@ -798,5 +804,179 @@ fn meals_change_travel_odds_and_can_be_eaten_after_cooking() {
     for food in [Food::Bento, Food::Rice] {
         let first = crate::sprite::props::pixels(food.into(), 0);
         assert_ne!(first, crate::sprite::props::pixels(food.into(), 2));
+    }
+}
+
+#[test]
+fn keepsakes_finance_the_next_meal_and_collections_survive_consumption() {
+    use crate::game::Trade;
+    let (c, mut w, id) = family();
+    w.inventory.insert("shell".into(), 3);
+    w.protect("shell", &c).unwrap();
+    w.set_display(Some("shell"), Some(id), &c).unwrap();
+    assert_eq!(w.available("shell"), 2);
+    w.trade(Trade::Sell, "shell", 2, &c).unwrap();
+    assert_eq!(w.coins, 16);
+    assert!(w.trade(Trade::Sell, "shell", 1, &c).is_err());
+    w.protect("shell", &c).unwrap();
+    assert_eq!(w.available("shell"), 0);
+    w.set_display(None, None, &c).unwrap();
+    assert_eq!(w.available("shell"), 1);
+    assert!(w.trade(Trade::Buy, "berry", 5, &c).is_err());
+    w.trade(Trade::Buy, "berry", 1, &c).unwrap();
+    w.trade(Trade::Buy, "seed", 2, &c).unwrap();
+    assert_eq!(w.discoveries["seed"].place, "食材摊");
+    w.protect("seed", &c).unwrap();
+    w.cook("berry_rice", &c).unwrap();
+    assert!(w.cook("berry_rice", &c).is_err());
+    assert!(w.grow_with(id, "seed", &c).is_err());
+    w.protect("seed", &c).unwrap();
+    let before = w.pet(id).unwrap().experience;
+    w.grow_with(id, "seed", &c).unwrap();
+    assert_eq!(
+        w.pet(id).unwrap().experience,
+        before + c.items["seed"].growth
+    );
+    w.cook("bento", &c).unwrap();
+    assert!(w.trade(Trade::Sell, "bento", 1, &c).is_err());
+    let dir = Temp::new();
+    let store = Store::open(&dir.0).unwrap();
+    store.save(&w).unwrap();
+    let (w, _) = store.load().unwrap();
+    assert_eq!(
+        (w.quantity("seed"), w.quantity("berry_rice"), w.coins),
+        (0, 1, 2)
+    );
+    assert_eq!(w.discoveries["seed"].at, Some(START));
+}
+
+#[test]
+fn stones_require_the_right_partner_stats_and_installed_form() {
+    let (mut c, mut base, other) = family();
+    let id = base.adopt("小伊", "eevee", &c).unwrap();
+    for (key, form) in [
+        ("water_stone", "vaporeon"),
+        ("fire_stone", "flareon"),
+        ("thunder_stone", "jolteon"),
+    ] {
+        let mut w = base.clone();
+        w.inventory.insert(key.into(), 1);
+        assert!(w.grow_with(other, key, &c).is_err());
+        assert!(w.grow_with(id, key, &c).is_err());
+        let pet = w.pets.iter_mut().find(|p| p.id == id).unwrap();
+        pet.bond = 12;
+        pet.experience = 24;
+        assert!(w.grow_with(id, key, &c).is_err());
+        assert_eq!(w.quantity(key), 1);
+        c.species.insert(form.into(), c.species["eevee"].clone());
+        w.grow_with(id, key, &c).unwrap();
+        assert_eq!(w.pet(id).unwrap().species, form);
+        assert!(w.dex[form].evolved && w.quantity(key) == 0);
+        assert_eq!(
+            w.diary
+                .iter()
+                .filter(|e| e.pet == id && e.kind == "evolve")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn failed_save_rolls_back_cooking_packing_and_sale() -> io::Result<()> {
+    let tmp = Temp::new();
+    let mut session = Session::open(Store::open(&tmp.0)?)?;
+    session.change(|w, c| w.adopt("豆豆", "sprout", c)).unwrap();
+    let old = fs::read(tmp.0.join("save.json"))?;
+    let backup = tmp.0.join("save.backup.json");
+    if backup.is_file() {
+        fs::remove_file(&backup)?;
+    }
+    fs::create_dir(&backup)?;
+    assert!(session
+        .change(|w, c| {
+            w.cook("bento", c)?;
+            w.pack_meal("bento", c)
+        })
+        .is_err());
+    assert!(session
+        .change(|w, c| w.trade(crate::game::Trade::Sell, "berry", 1, c))
+        .is_err());
+    assert_eq!(session.world.quantity("berry"), 3);
+    assert!(
+        session.world.packed.is_none()
+            && session.world.coins == 0
+            && session.world.quantity("bento") == 0
+    );
+    assert_eq!(old, fs::read(tmp.0.join("save.json"))?);
+    Ok(())
+}
+
+#[test]
+fn zero_berry_trip_returns_seed_for_all_five_uses_in_either_departure_mode() {
+    use crate::game::Trade;
+    let (c, base, id) = family();
+    for invited in [false, true] {
+        let mut verified = false;
+        for offset in 0..160 {
+            let mut w = base.clone();
+            w.cursor += offset;
+            w.inventory.clear();
+            w.cook("bento", &c).unwrap();
+            w.pack_meal("bento", &c).unwrap();
+            if invited {
+                w.invite(id).unwrap();
+            }
+            let start = w.cursor;
+            for t in start + 1..start + 90 {
+                w.advance(t, &c, false, false, 30, None);
+                if w.trip.is_some() {
+                    break;
+                }
+            }
+            let active = w.trip.as_ref().unwrap();
+            assert_eq!(active.invited_by_player, invited);
+            let at = active.returns;
+            let original = w.clone();
+            w.advance(at + 86400, &c, false, true, 30, None);
+            if w.quantity("seed") == 0 {
+                continue;
+            }
+            let mut online = original;
+            for t in online.cursor + 1..=at {
+                online.advance(t, &c, false, false, 30, None);
+            }
+            assert_eq!(online.inventory, w.inventory);
+            let receipt = |w: &World| {
+                w.diary
+                    .iter()
+                    .find(|e| e.kind == "trip")
+                    .unwrap()
+                    .receipt
+                    .clone()
+            };
+            assert_eq!(receipt(&w), receipt(&online));
+            let mut cook = online.clone();
+            cook.cook("berry_rice", &c).unwrap();
+            let mut eat = online.clone();
+            eat.pets[0].stats.satiety = 30.;
+            eat.care(id, Care::Feed(Food::Berry), &c).unwrap();
+            assert_eq!(eat.quantity("berry"), 0);
+            let mut sell = online.clone();
+            sell.trade(Trade::Sell, "seed", 1, &c).unwrap();
+            assert_eq!(sell.coins, c.items["seed"].sell);
+            online.protect("seed", &c).unwrap();
+            assert!(online.grow_with(id, "seed", &c).is_err());
+            online.protect("seed", &c).unwrap();
+            online.grow_with(id, "seed", &c).unwrap();
+            assert_eq!(online.quantity("seed"), 0);
+            assert!(online.discoveries["seed"].at.is_some());
+            let quantities = w.inventory.clone();
+            w.advance(at + 86401, &c, false, true, 30, None);
+            assert_eq!(quantities, w.inventory);
+            verified = true;
+            break;
+        }
+        assert!(verified, "no seed found in travel mode invited={invited}");
     }
 }

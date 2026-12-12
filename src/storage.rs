@@ -251,6 +251,22 @@ fn decode(bytes: &[u8]) -> io::Result<World> {
                 .count() as u32;
         }
     }
+    if ver < 6 {
+        for key in world
+            .inventory
+            .keys()
+            .chain(world.packed.iter())
+            .chain(world.display_case.iter())
+        {
+            world
+                .discoveries
+                .entry(key.clone())
+                .or_insert_with(|| crate::game::Discovery {
+                    place: "旧背包记录".into(),
+                    at: None,
+                });
+        }
+    }
     validate(&world)?;
     Ok(world)
 }
@@ -276,6 +292,12 @@ fn validate(w: &World) -> io::Result<()> {
             .iter()
             .chain(mess.iter())
             .any(|id| *id == 0 || *id > w.serial)
+        || w.protected
+            .iter()
+            .any(|key| w.inventory.get(key).copied().unwrap_or(0) == 0)
+        || w.discoveries
+            .values()
+            .any(|d| d.at.is_some_and(|at| !time(at)))
         || w.inventory.values().any(|n| *n > 1_000_000)
     {
         return Err(invalid("存档中的时间、编号或数量不合法"));
